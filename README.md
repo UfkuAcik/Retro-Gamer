@@ -4,6 +4,14 @@ A high-performance **ESP-IDF** port of [ducalex/retro-go](https://github.com/duc
 
 ---
 
+## Hardware Connections
+
+![Olimex ESP32-SBC-FabGL Peripheral Connections](docs/hardware/olimex-fabgl-connections.png)
+
+> Want to flash without building from source? Jump to [**Quick Install (Prebuilt Release)**](#quick-install-prebuilt-release) — or inspect the [**Official Olimex ESP32-SBC-FabGL Rev B Schematic (PDF)**](docs/hardware/ESP32-SBC-FabGL_Rev_B.pdf).
+
+---
+
 ## Real Hardware Screenshots
 
 > All images below are **genuine hardware framebuffer captures** (`320×240` RGB222 upscaled 2× nearest-neighbor to `640×480`, matching the board's `640×480@60Hz` DoubleScan VGA signal) streamed directly over USB serial from the running **Olimex ESP32-SBC-FabGL**.
@@ -21,6 +29,36 @@ A high-performance **ESP-IDF** port of [ducalex/retro-go](https://github.com/duc
 | 60 FPS Gameplay (*Contra (U)* — Stage 1) | In-Game OSD (Slots, Dither, Scaling, Volume) |
 | :---: | :---: |
 | ![Live Gameplay](docs/screenshots/gameplay-live.png) | ![In-Game OSD](docs/screenshots/ingame-osd.png) |
+
+---
+
+## Quick Install (Prebuilt Release)
+
+Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest) ships a single prebuilt 4 MB combined firmware binary (`retro-gamer_v1.0.0_olimex-fabgl.img`) containing the bootloader, partition table, Retro-Gamer VGA launcher, and all 3 emulator applications (`retro-core`, `prboom-go`, `gwenesis`), along with `SHA256SUMS.txt`. **No ESP-IDF installation is required.**
+
+### Option A — Flash from Your Browser (Easiest)
+
+1. Download `retro-gamer_v1.0.0_olimex-fabgl.img` from the [**Latest Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest).
+2. Connect your **Olimex ESP32-SBC-FabGL** to your computer over **USB-C** (install the WCH CH340X USB-Serial driver if your OS does not assign a serial port automatically).
+3. Open [**Espressif ESP Tool Web**](https://espressif.github.io/esptool-js/) in **Google Chrome** or **Microsoft Edge**.
+4. Select baud rate **`460800`** (use `115200` if your USB cable drops packets), click **Connect**, and select the board's `COMx` / `/dev/ttyUSBx` serial port.
+5. Under **Program**, set Flash Address to **`0x0`**, pick the downloaded `retro-gamer_v1.0.0_olimex-fabgl.img`, and click **Program**.
+6. Once flashing completes, press **RST** (or power-cycle), insert a **FAT32 MicroSD card** prepared as shown in [MicroSD Card Setup](#microsd-card-setup), and connect VGA monitor, PS/2 keyboard/mouse, and speakers/headphones.
+
+### Option B — Flash via Command Line (`esptool`)
+
+```bash
+# Install esptool once if you don't already have it
+pip install esptool
+
+# Windows (replace COM5 with your CH340X serial port)
+esptool --chip esp32 --port COM5 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v1.0.0_olimex-fabgl.img
+
+# Linux / macOS
+esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v1.0.0_olimex-fabgl.img
+```
+
+> **Tip:** Optionally verify the download integrity against `SHA256SUMS.txt` (`Get-FileHash retro-gamer_v1.0.0_olimex-fabgl.img -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS.txt` on Linux/macOS).
 
 ---
 
@@ -71,7 +109,7 @@ The firmware uses **93.75%** of the 4 MB Flash (`3.750 MB` / `3,932,160 B` parti
 
 ## Hardware Specification & Pinout (Olimex ESP32-SBC-FabGL)
 
-Defined in [components/retro-go/targets/olimex-fabgl/config.h](components/retro-go/targets/olimex-fabgl/config.h):
+Defined in [components/retro-go/targets/olimex-fabgl/config.h](components/retro-go/targets/olimex-fabgl/config.h) — see the bundled [**Olimex ESP32-SBC-FabGL Rev B Schematic (PDF)**](docs/hardware/ESP32-SBC-FabGL_Rev_B.pdf):
 
 | Subsystem | Interface | Pin Mapping | Notes |
 |---|---|---|---|
