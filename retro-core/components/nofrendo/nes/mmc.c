@@ -33,6 +33,16 @@ int mmc_last_unsupported_mapper(void)
    return last_unsupported_mapper;
 }
 
+bool mmc_mapper_supported(int mapper_number)
+{
+   for (int i = 0; mappers[i]; i++)
+   {
+      if (mappers[i]->number == mapper_number)
+         return true;
+   }
+   return false;
+}
+
 /* PRG-ROM/RAM bankswitching */
 void mmc_bankprg(unsigned size, unsigned address, int bank, uint8 *base)
 {

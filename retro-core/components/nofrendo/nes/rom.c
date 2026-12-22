@@ -88,7 +88,9 @@ rom_t *rom_loadmem(uint8 *data, size_t size)
       // A general rule of thumb: if the last 4 bytes are not all zero, and the header is
       // not marked for NES 2.0 format, an emulator should either mask off the upper 4 bits
       // of the mapper number or simply refuse to load the ROM.
-      if (header->reserved2 != 0)
+      // Preserve genuine NES 2.0 headers while masking off upper mapper nibble on dirty headers (e.g. "DiskDude!").
+      bool is_nes2 = ((header->mapper_hinybble & 0x0C) == 0x08) && ((header->reserved2 & 0xFFFF0000U) == 0);
+      if (!is_nes2 && header->reserved2 != 0)
          rom.mapper_number &= 0x0F;
       rom.battery = (header->rom_type & ROM_FLAG_BATTERY);
       rom.fourscreen = (header->rom_type & ROM_FLAG_FOURSCREEN);
@@ -157,6 +159,12 @@ rom_t *rom_loadmem(uint8 *data, size_t size)
       else
       {
          MESSAGE_INFO("ROM: Game not found in database.\n");
+      }
+
+      if (rom.prg_rom_banks == 0)
+      {
+         MESSAGE_ERROR("ROM: Invalid header (0 PRG banks)\n");
+         return NULL;
       }
 
       size_t expected_size = data_offset + (rom.prg_rom_banks * ROM_PRG_BANK_SIZE) + (rom.chr_rom_banks * ROM_CHR_BANK_SIZE);
@@ -245,7 +253,7 @@ rom_t *rom_loadfile(const char *filename)
       size = ftell(fp);
       fseek(fp, 0, SEEK_SET);
 
-      if (size < 16 || size > 0x200000)
+      if (size < 16 || size > 0x380000)
       {
          MESSAGE_ERROR("ROM: File size error\n");
       }

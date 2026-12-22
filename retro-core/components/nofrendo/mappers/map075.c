@@ -86,3 +86,18 @@ mapintf_t map75_intf =
         { 0x8000, 0xFFFF, map_write }
     },
 };
+
+mapintf_t map151_intf =
+{
+    .number     = 151,
+    .name       = "Vs. Konami VRC1",
+    .init       = NULL,
+    .vblank     = NULL,
+    .hblank     = NULL,
+    .get_state  = NULL,
+    .set_state  = NULL,
+    .mem_read   = {},
+    .mem_write  = {
+        { 0x8000, 0xFFFF, map_write }
+    },
+};

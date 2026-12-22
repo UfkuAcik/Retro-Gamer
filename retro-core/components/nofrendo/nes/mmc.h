@@ -61,6 +61,7 @@ struct mapper_s
 #define mmc_bankrom(a, b, c) mmc_bankprg(a, b, c, PRG_ROM)
 
 mapper_t *mmc_init(rom_t *cart);
+bool mmc_mapper_supported(int mapper_number);
 int mmc_last_unsupported_mapper(void);
 void mmc_shutdown(void);
 void mmc_reset(void);
