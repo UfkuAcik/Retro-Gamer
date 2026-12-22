@@ -71,6 +71,9 @@ typedef struct
     bt_cfg_map_t map;
     uint64_t raw_mask;
     uint32_t rg_keys;
+    bool misc_home_used_elsewhere;
+    bool prev_home;
+    int64_t menu_hold_until;
     bool r2_turbo;
     bool prev_l3;
     bool prev_r3;
@@ -232,9 +235,23 @@ static bool load_section_from_cfg(const char *target_section, bt_cfg_map_t *out_
     if (found_section && assigned > 0)
     {
         // Compatibility with Bluepad32 v4 mapper files where deprecated MISC_BUTTON_HOME
-        // aliased MISC_BUTTON_START (saving both bits on Start and leaving HOME empty).
-        if (parsed.str == (BP_MASK_MISC_HOME | BP_MASK_MISC_START))
-            parsed.str = BP_MASK_MISC_START;
+        // aliased MISC_BUTTON_START (saving both bits: 3145728).
+        const uint64_t alias_mask = BP_MASK_MISC_HOME | BP_MASK_MISC_START;
+        uint64_t *non_home_fields[] = {
+            &parsed.a, &parsed.b, &parsed.x, &parsed.y,
+            &parsed.u, &parsed.d, &parsed.l, &parsed.r,
+            &parsed.l1, &parsed.r1, &parsed.l2, &parsed.r2,
+            &parsed.l3, &parsed.r3, &parsed.sel, &parsed.str,
+            &parsed.a_lu, &parsed.a_ld, &parsed.a_ll, &parsed.a_lr,
+            &parsed.a_ru, &parsed.a_rd, &parsed.a_rl, &parsed.a_rr,
+        };
+        for (size_t i = 0; i < sizeof(non_home_fields) / sizeof(non_home_fields[0]); ++i)
+        {
+            if (*non_home_fields[i] == alias_mask)
+                *non_home_fields[i] = BP_MASK_MISC_START;
+        }
+        if (parsed.home == alias_mask)
+            parsed.home = (parsed.str == BP_MASK_MISC_START) ? BP_MASK_MISC_HOME : BP_MASK_MISC_START;
 
         uint64_t all_non_home = parsed.a | parsed.b | parsed.x | parsed.y |
                                 parsed.u | parsed.d | parsed.l | parsed.r |
@@ -336,6 +353,30 @@ static bool load_mapping_for_device(const uni_hid_device_t *d, bt_cfg_map_t *out
 static inline bool mask_pressed(uint64_t all_inputs, uint64_t mapped)
 {
     return (mapped != 0) && ((all_inputs & mapped) == mapped);
+}
+
+static bool map_uses_misc_home_outside_home(const bt_cfg_map_t *m)
+{
+    uint64_t all_non_home = m->a | m->b | m->x | m->y |
+                            m->u | m->d | m->l | m->r |
+                            m->l1 | m->r1 | m->l2 | m->r2 |
+                            m->l3 | m->r3 | m->sel | m->str |
+                            m->a_lu | m->a_ld | m->a_ll | m->a_lr |
+                            m->a_ru | m->a_rd | m->a_rl | m->a_rr;
+    return (all_non_home & BP_MASK_MISC_HOME) != 0;
+}
+
+static uint32_t slot_keys_locked(bt_slot_t *slot, int64_t now)
+{
+    uint32_t keys = slot->rg_keys;
+    if (slot->menu_hold_until > 0)
+    {
+        if (now < slot->menu_hold_until)
+            keys |= RG_KEY_MENU;
+        else
+            slot->menu_hold_until = 0;
+    }
+    return keys;
 }
 
 static void recompute_combined_locked(void)
@@ -511,6 +552,7 @@ static uni_error_t rg_bt_on_device_ready(uni_hid_device_t *d)
         snprintf(slot->model_name, sizeof(slot->model_name), "%s", model ?: "Unknown");
         snprintf(slot->map_section, sizeof(slot->map_section), "%s", sec);
         slot->map = map;
+        slot->misc_home_used_elsewhere = map_uses_misc_home_outside_home(&map);
         recompute_combined_locked();
     }
     connected_count = count_connected_slots_locked();
@@ -520,6 +562,13 @@ static uni_error_t rg_bt_on_device_ready(uni_hid_device_t *d)
     RG_LOGI("BT device ready (slot=%d connected=%d/%d idx=%d id=%s model=%s): map=%s [%s]\n",
             chosen, connected_count, threshold, bp_idx, cid, model ?: "Unknown",
             from_sd ? "SD" : "Default", sec);
+    RG_LOGI("BT map masks (slot=%d): HOME=%llu STR=%llu SEL=%llu L2=%llu R2=%llu\n",
+            chosen,
+            (unsigned long long)map.home,
+            (unsigned long long)map.str,
+            (unsigned long long)map.sel,
+            (unsigned long long)map.l2,
+            (unsigned long long)map.r2);
 
     if (chosen >= 0 && d->report_parser.set_player_leds != NULL)
         d->report_parser.set_player_leds(d, (uni_gamepad_seat_t)(1U << chosen));
@@ -589,16 +638,14 @@ static void rg_bt_on_controller_data(uni_hid_device_t *d, uni_controller_t *ctl)
         if (mask_pressed(all_inputs, m->str)) k |= RG_KEY_START;
 
         // Virtual HOME (center Xbox/PS button) strictly maps to RG_KEY_MENU (same as ESC).
-        // Only fall back to raw MISC_BUTTON_SYSTEM if the SD profile explicitly left HOME unset.
-        if (m->home != 0)
-        {
-            if (mask_pressed(all_inputs, m->home))
-                k |= RG_KEY_MENU;
-        }
-        else if (gp->misc_buttons & MISC_BUTTON_SYSTEM)
-        {
+        // Fall back to raw MISC_BUTTON_SYSTEM whenever no other action binds BP_MASK_MISC_HOME.
+        bool home_held = mask_pressed(all_inputs, m->home) ||
+                         (!slot->misc_home_used_elsewhere && (gp->misc_buttons & MISC_BUTTON_SYSTEM));
+        if (home_held)
             k |= RG_KEY_MENU;
-        }
+        if (s_enabled && home_held && !slot->prev_home)
+            slot->menu_hold_until = rg_system_timer() + 100000; // 100 ms min pulse so brief AC_HOME pulses are never dropped
+        slot->prev_home = home_held;
 
         bool r2_held  = mask_pressed(all_inputs, m->r2) || (!slot->using_sd_map && gp->throttle > 256);
         bool l3_held  = mask_pressed(all_inputs, m->l3);
@@ -657,6 +704,14 @@ static void rg_bt_on_oob_event(uni_platform_oob_event_t event, void *data)
     else if (event == UNI_PLATFORM_OOB_GAMEPAD_SYSTEM_BUTTON)
     {
         RG_LOGD("BT OOB system button on %p\n", data);
+        if (s_enabled && data != NULL)
+        {
+            portENTER_CRITICAL(&s_lock);
+            int idx = find_slot_by_dev((uni_hid_device_t *)data);
+            if (idx >= 0)
+                s_slots[idx].menu_hold_until = rg_system_timer() + 100000;
+            portEXIT_CRITICAL(&s_lock);
+        }
     }
 }
 
@@ -764,9 +819,14 @@ uint32_t bt_gamepad_fabgl_poll(void)
 {
     if (!s_initialized || !s_enabled)
         return 0;
-    uint32_t keys;
+    uint32_t keys = 0;
+    int64_t now = rg_system_timer();
     portENTER_CRITICAL(&s_lock);
-    keys = s_combined_keys;
+    for (int i = 0; i < BT_MAX_SLOTS; ++i)
+    {
+        if (s_slots[i].connected)
+            keys |= slot_keys_locked(&s_slots[i], now);
+    }
     portEXIT_CRITICAL(&s_lock);
     return keys;
 }
@@ -782,10 +842,11 @@ uint32_t bt_gamepad_fabgl_poll_slot(int slot, bool *connected)
 
     uint32_t keys = 0;
     bool conn = false;
+    int64_t now = rg_system_timer();
     portENTER_CRITICAL(&s_lock);
     conn = s_slots[slot].connected;
     if (conn)
-        keys = s_slots[slot].rg_keys;
+        keys = slot_keys_locked(&s_slots[slot], now);
     portEXIT_CRITICAL(&s_lock);
 
     if (connected)
@@ -958,6 +1019,7 @@ bool bt_gamepad_fabgl_reload_mappings(void)
         if (s_slots[i].connected && s_slots[i].dev == dev)
         {
             s_slots[i].map = map;
+            s_slots[i].misc_home_used_elsewhere = map_uses_misc_home_outside_home(&map);
             s_slots[i].using_sd_map = from_sd;
             snprintf(s_slots[i].controller_id, sizeof(s_slots[i].controller_id), "%s", cid);
             snprintf(s_slots[i].map_section, sizeof(s_slots[i].map_section), "%s", sec);
@@ -966,6 +1028,13 @@ bool bt_gamepad_fabgl_reload_mappings(void)
 
         RG_LOGI("BT map reloaded for slot %d (%s): %s [%s]\n",
                 i, cid, from_sd ? "SD" : "Default", sec);
+        RG_LOGI("BT map masks (slot=%d): HOME=%llu STR=%llu SEL=%llu L2=%llu R2=%llu\n",
+                i,
+                (unsigned long long)map.home,
+                (unsigned long long)map.str,
+                (unsigned long long)map.sel,
+                (unsigned long long)map.l2,
+                (unsigned long long)map.r2);
     }
 
     return any_sd || rg_storage_exists(BT_MAPPINGS_CFG_PATH);

@@ -278,6 +278,11 @@ int rg_osd_fabgl_slot_picker(const char *title, const char *rom_path)
             }
             if (pressed_btn & RG_MOUSE_BTN_LEFT)
             {
+                if (!pt_in(m.x, m.y, PICK_X, PICK_Y, PICK_W, PICK_H))
+                {
+                    result = -1;
+                    break;
+                }
                 if (new_hover >= 0 && new_hover < 4)
                 {
                     int64_t now = rg_system_timer();
@@ -745,12 +750,17 @@ void rg_osd_fabgl_game_menu(void)
             if (pressed_btn & RG_MOUSE_BTN_RIGHT)
                 break;
 
-            if (pressed_btn & RG_MOUSE_BTN_LEFT && new_hover >= 0)
+            if (pressed_btn & RG_MOUSE_BTN_LEFT)
             {
-                if (new_hover >= OSD_HIT_SLOT_BTN0 && new_hover <= OSD_HIT_SLOT_BTN3)
-                    active_slot = new_hover - OSD_HIT_SLOT_BTN0;
-                else
-                    action_id = new_hover;
+                if (!pt_in(m.x, m.y, OSD_X, OSD_Y, OSD_W, OSD_H))
+                    break;
+                if (new_hover >= 0)
+                {
+                    if (new_hover >= OSD_HIT_SLOT_BTN0 && new_hover <= OSD_HIT_SLOT_BTN3)
+                        active_slot = new_hover - OSD_HIT_SLOT_BTN0;
+                    else
+                        action_id = new_hover;
+                }
             }
         }
 

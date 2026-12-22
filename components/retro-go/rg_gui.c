@@ -1135,33 +1135,43 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
             {
                 event = RG_DIALOG_CANCEL;
             }
-            else if ((pressed_btn & RG_MOUSE_BTN_LEFT) && hit_opt >= 0)
+            else if (pressed_btn & RG_MOUSE_BTN_LEFT)
             {
-                sel = hit_opt;
-                bool active_selection = options_count && options[sel].flags == RG_DIALOG_FLAG_NORMAL;
-                rg_gui_callback_t callback = active_selection ? options[sel].update_cb : NULL;
-                if (callback)
+                bool in_box = (s_dlg_hits.box.width > 0 && s_dlg_hits.box.height > 0 &&
+                               m.x >= s_dlg_hits.box.left && m.x < s_dlg_hits.box.left + s_dlg_hits.box.width &&
+                               m.y >= s_dlg_hits.box.top && m.y < s_dlg_hits.box.top + s_dlg_hits.box.height);
+                if (!in_box)
                 {
-                    char old_val[64] = "";
-                    if (options[sel].value)
-                        snprintf(old_val, sizeof(old_val), "%s", options[sel].value);
-                    int64_t t0 = rg_system_timer();
-                    event = callback(&options[sel], RG_DIALOG_ENTER);
-                    if (event == RG_DIALOG_VOID && (rg_system_timer() - t0) < 30000 &&
-                        options[sel].value && strcmp(old_val, options[sel].value) == 0)
-                    {
-                        event = callback(&options[sel], RG_DIALOG_NEXT);
-                    }
-                    if ((rg_system_timer() - t0) > 50000)
-                    {
-                        rg_input_get_mouse(&m, true);
-                        prev_btn = m.buttons;
-                    }
-                    redraw = true;
+                    event = RG_DIALOG_CANCEL;
                 }
-                else if (active_selection)
+                else if (hit_opt >= 0)
                 {
-                    event = RG_DIALOG_SELECT;
+                    sel = hit_opt;
+                    bool active_selection = options_count && options[sel].flags == RG_DIALOG_FLAG_NORMAL;
+                    rg_gui_callback_t callback = active_selection ? options[sel].update_cb : NULL;
+                    if (callback)
+                    {
+                        char old_val[64] = "";
+                        if (options[sel].value)
+                            snprintf(old_val, sizeof(old_val), "%s", options[sel].value);
+                        int64_t t0 = rg_system_timer();
+                        event = callback(&options[sel], RG_DIALOG_ENTER);
+                        if (event == RG_DIALOG_VOID && (rg_system_timer() - t0) < 30000 &&
+                            options[sel].value && strcmp(old_val, options[sel].value) == 0)
+                        {
+                            event = callback(&options[sel], RG_DIALOG_NEXT);
+                        }
+                        if ((rg_system_timer() - t0) > 50000)
+                        {
+                            rg_input_get_mouse(&m, true);
+                            prev_btn = m.buttons;
+                        }
+                        redraw = true;
+                    }
+                    else if (active_selection)
+                    {
+                        event = RG_DIALOG_SELECT;
+                    }
                 }
             }
         }

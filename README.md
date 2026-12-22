@@ -24,10 +24,6 @@ A high-performance **ESP-IDF** port of [ducalex/retro-go](https://github.com/duc
 | **Nordic Indigo Live Keyboard Search** | **Obsidian Amber Theme & Mega Drive Showcase** |
 | ![Live Keyboard Search](docs/screenshots/dashboard-search.png) | ![Obsidian Amber Mega Drive](docs/screenshots/dashboard-amber-md.png) |
 
-| Carbon Emerald Theme & DOOM CRT Showcase |
-| :---: |
-| ![Carbon Emerald DOOM](docs/screenshots/dashboard-emerald-doom.png) |
-
 ### Live Gameplay & Modern In-Game OSD
 
 | 60 FPS Gameplay (*Contra (U)* — Konami) | In-Game OSD (Slots, 2P Control, Dither, Scaling) |
@@ -38,15 +34,15 @@ A high-performance **ESP-IDF** port of [ducalex/retro-go](https://github.com/duc
 
 ## Quick Install (Prebuilt Release)
 
-Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest) ships a single prebuilt 4 MB unified firmware binary (`retro-gamer_v2.0.0_olimex-fabgl.img`) containing the bootloader, partition table, Retro-Gamer VGA launcher, Bluepad32/BTstack Bluetooth gamepad stack, and all 12 retro systems, along with `SHA256SUMS.txt`. **No ESP-IDF installation is required.**
+Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest) ships a single prebuilt 4 MB unified firmware binary (`retro-gamer_v2.0.1_olimex-fabgl.img`) containing the bootloader, partition table, Retro-Gamer VGA launcher, Bluepad32/BTstack Bluetooth gamepad stack, and all 12 retro systems, along with `SHA256SUMS.txt`. **No ESP-IDF installation is required.**
 
 ### Option A — Flash from Your Browser (Easiest)
 
-1. Download `retro-gamer_v2.0.0_olimex-fabgl.img` from the [**Latest Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest).
+1. Download `retro-gamer_v2.0.1_olimex-fabgl.img` from the [**Latest Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest).
 2. Connect your **Olimex ESP32-SBC-FabGL** to your computer over **USB-C** (install the WCH CH340X USB-Serial driver if your OS does not assign a serial port automatically).
 3. Open [**Espressif ESP Tool Web**](https://espressif.github.io/esptool-js/) in **Google Chrome** or **Microsoft Edge**.
 4. Select baud rate **`460800`** (use `115200` if your USB cable drops packets), click **Connect**, and select the board's `COMx` / `/dev/ttyUSBx` serial port.
-5. Under **Program**, set Flash Address to **`0x0`**, pick the downloaded `retro-gamer_v2.0.0_olimex-fabgl.img`, and click **Program**.
+5. Under **Program**, set Flash Address to **`0x0`**, pick the downloaded `retro-gamer_v2.0.1_olimex-fabgl.img`, and click **Program**.
 6. Once flashing completes, press **RST** (or power-cycle), insert a **FAT32 MicroSD card** prepared as shown in [MicroSD Card Setup](#microsd-card-setup), and connect VGA monitor, PS/2 keyboard/mouse, and speakers/headphones.
 
 ### Option B — Flash via Command Line (`esptool`)
@@ -56,19 +52,19 @@ Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/late
 pip install esptool
 
 # Windows (replace COM5 with your CH340X serial port)
-esptool --chip esp32 --port COM5 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.0_olimex-fabgl.img
+esptool --chip esp32 --port COM5 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.1_olimex-fabgl.img
 
 # Linux / macOS
-esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.0_olimex-fabgl.img
+esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.1_olimex-fabgl.img
 ```
 
-> **Tip:** Optionally verify download integrity against `SHA256SUMS.txt` (`Get-FileHash retro-gamer_v2.0.0_olimex-fabgl.img -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS.txt` on Linux/macOS).
+> **Tip:** Optionally verify download integrity against `SHA256SUMS.txt` (`Get-FileHash retro-gamer_v2.0.1_olimex-fabgl.img -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS.txt` on Linux/macOS).
 
 ---
 
 ## Bluetooth Gamepad & 2-Player Multiplayer
 
-Retro-Gamer integrates **Bluepad32 v4.1.0 + BTstack** directly inside the unified firmware, supporting up to **2 simultaneous Bluetooth gamepads** (BR/EDR & BLE) with **zero-reconfig compatibility** with custom mappings created by our companion tool:
+Retro-Gamer integrates **Bluepad32 v4.1.0 + BTstack** directly inside the unified firmware, supporting up to **2 simultaneous Bluetooth gamepads** (BR/EDR & BLE) with **zero-reconfig compatibility** with custom mappings created by my companion tool:
 
 > **[FabGL Gamepad Tester & Configuration Mapper](https://github.com/UfkuAcik/FabGL-Gamepad-Tester-Configuration-Mapper)**  
 > Use that tool on your **Olimex ESP32-SBC-FabGL** to test raw Bluetooth controller buttons, map them to the 25-button virtual gamepad layout, and export `/sd/Button_Config/mappings.cfg` directly to the MicroSD card. Retro-Gamer automatically loads each connected controller's matching profile (`VID_xxxx_PID_xxxx`, `TYP_xxxx_MAC_xxxx`, or full `MAC_...`), and falls back cleanly to built-in Xbox/PS-style defaults if no custom profile exists.
@@ -190,7 +186,7 @@ Every menu shortcut maps consistently across **PS/2 Keyboard** and the **Virtual
 
 ### Dialogs & On-Screen Virtual Keyboard
 
-- **Dialogs:** `D-Pad` / `Arrow Keys` / `Scroll Wheel` to navigate, `A` / `STR` / `Enter` / `Left-Click` to select or cycle, `Left`/`Right` to adjust values, `B` / `HOME` / `L2` / `ESC` / `Right-Click` to cancel.
+- **Dialogs & OSD:** `D-Pad` / `Arrow Keys` / `Scroll Wheel` to navigate, `A` / `STR` / `Enter` / `Left-Click` to select or cycle, `Left`/`Right` to adjust values, `B` / `HOME` / `L2` / `ESC` / `Right-Click` / **`Left-Click outside`** the popup window to cancel or close.
 - **Virtual Keyboard (Wi-Fi SSID/Password & Gamepad Search):** Works simultaneously with PS/2 Keyboard, Mouse, and BT Gamepad (`D-Pad` moves cursor, `A` types, `B` deletes, `SEL`/`L1`/`R1` switches `abc / ABC / 123`, `STR` confirms, `HOME`/`L2` cancels).
 
 ---
