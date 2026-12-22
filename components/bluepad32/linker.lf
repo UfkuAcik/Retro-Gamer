@@ -1,0 +1,4 @@
+[mapping:bluepad32]
+archive: libbluepad32.a
+entries:
+    * (extram_bss)

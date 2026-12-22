@@ -37,6 +37,7 @@
 #endif
 
 static rg_network_state_t network_state = RG_NETWORK_DISABLED;
+static bool wifi_driver_ready = false;
 static rg_wifi_config_t wifi_config = {0};
 static esp_netif_t *netif_sta, *netif_ap, *netif;
 
@@ -175,6 +176,49 @@ bool rg_network_wifi_set_config(const rg_wifi_config_t *config)
 #endif
 }
 
+#ifdef RG_ENABLE_NETWORKING
+static bool wifi_driver_ensure_init(void)
+{
+    if (wifi_driver_ready)
+        return true;
+
+    // Init event loop first
+    esp_err_t err = esp_event_loop_create_default();
+    if (err != ESP_ERR_INVALID_STATE)
+        TRY(err);
+    TRY(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &network_event_handler, NULL));
+    TRY(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, &network_event_handler, NULL));
+
+    // Then TCP stack
+    TRY(esp_netif_init());
+    if (!netif_sta)
+        netif_sta = esp_netif_create_default_wifi_sta();
+    if (!netif_ap)
+        netif_ap = esp_netif_create_default_wifi_ap();
+
+    esp_netif_set_hostname(netif_sta, RG_TARGET_NAME);
+    esp_netif_set_hostname(netif_ap, RG_TARGET_NAME);
+
+    // Wifi may use nvs for calibration data
+    if (nvs_flash_init() != ESP_OK && nvs_flash_erase() == ESP_OK)
+        nvs_flash_init();
+
+    // Initialize wifi driver (it won't enable the radio yet)
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    TRY(esp_wifi_init(&cfg));
+    TRY(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+
+    // Setup SNTP client but don't query it yet
+    esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+    esp_sntp_setservername(0, "pool.ntp.org");
+
+    wifi_driver_ready = true;
+    return true;
+fail:
+    return false;
+}
+#endif
+
 bool rg_network_wifi_start(void)
 {
 #ifdef RG_ENABLE_NETWORKING
@@ -187,6 +231,9 @@ bool rg_network_wifi_start(void)
         RG_LOGW("Can't start wifi: No SSID has been configured.\n");
         return false;
     }
+
+    if (!wifi_driver_ensure_init())
+        return false;
 
     if (wifi_config.ap_mode)
     {
@@ -220,6 +267,12 @@ void rg_network_wifi_stop(void)
 {
 #ifdef RG_ENABLE_NETWORKING
     RG_ASSERT(network_state > RG_NETWORK_DISABLED, "Please call rg_network_init() first");
+    if (!wifi_driver_ready)
+    {
+        netif = NULL;
+        network_state = RG_NETWORK_DISCONNECTED;
+        return;
+    }
     esp_wifi_stop();
     netif = NULL;
 #endif
@@ -252,10 +305,14 @@ rg_network_t rg_network_get_info(void)
 void rg_network_deinit(void)
 {
 #ifdef RG_ENABLE_NETWORKING
-    esp_wifi_stop();
-    esp_wifi_deinit();
-    esp_event_handler_unregister(IP_EVENT, ESP_EVENT_ANY_ID, &network_event_handler);
-    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &network_event_handler);
+    if (wifi_driver_ready)
+    {
+        esp_wifi_stop();
+        esp_wifi_deinit();
+        esp_event_handler_unregister(IP_EVENT, ESP_EVENT_ANY_ID, &network_event_handler);
+        esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &network_event_handler);
+        wifi_driver_ready = false;
+    }
     netif = netif_ap = netif_sta = NULL;
     network_state = RG_NETWORK_DISABLED;
 #endif
@@ -268,45 +325,15 @@ bool rg_network_init(void)
         return true;
     network_state = RG_NETWORK_DISCONNECTED;
 
-    // Init event loop first
-    esp_err_t err;
-    TRY(esp_event_loop_create_default());
-    TRY(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &network_event_handler, NULL));
-    TRY(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, &network_event_handler, NULL));
-
-    // Then TCP stack
-    TRY(esp_netif_init());
-    netif_sta = esp_netif_create_default_wifi_sta();
-    netif_ap = esp_netif_create_default_wifi_ap();
-
-    esp_netif_set_hostname(netif_sta, RG_TARGET_NAME);
-    esp_netif_set_hostname(netif_ap, RG_TARGET_NAME);
-
-    // Wifi may use nvs for calibration data
-    if (nvs_flash_init() != ESP_OK && nvs_flash_erase() == ESP_OK)
-        nvs_flash_init();
-
-    // Initialize wifi driver (it won't enable the radio yet)
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    TRY(esp_wifi_init(&cfg));
-    TRY(esp_wifi_set_storage(WIFI_STORAGE_RAM));
-
-    // Setup SNTP client but don't query it yet
-    esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
-    esp_sntp_setservername(0, "pool.ntp.org");
-    // esp_sntp_init();
-
     // Load the user's chosen config profile, if any
     int slot = rg_settings_get_number(NS_WIFI, SETTING_WIFI_SLOT, 0);
     rg_network_wifi_read_config(slot, &wifi_config);
 
-    // Auto-start?
+    // Auto-start? (lazy-init Wi-Fi driver only when Wi-Fi is actually enabled)
     if (rg_settings_get_boolean(NS_WIFI, SETTING_WIFI_ENABLE, false))
         rg_network_wifi_start();
 
     return true;
-fail:
-    network_state = RG_NETWORK_DISABLED;
 #else
     RG_LOGE("Network was disabled at build time!\n");
 #endif

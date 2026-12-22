@@ -1,0 +1,4 @@
+[mapping:pce_go]
+archive: libpce-go.a
+entries:
+    * (extram_bss)

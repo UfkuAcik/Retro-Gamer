@@ -1,0 +1,4 @@
+[mapping:gnuboy]
+archive: libgnuboy.a
+entries:
+    * (extram_bss)

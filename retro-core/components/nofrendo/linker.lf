@@ -1,0 +1,4 @@
+[mapping:nofrendo]
+archive: libnofrendo.a
+entries:
+    * (extram_bss)

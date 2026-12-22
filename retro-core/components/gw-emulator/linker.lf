@@ -1,0 +1,4 @@
+[mapping:gw_emulator]
+archive: libgw-emulator.a
+entries:
+    * (extram_bss)

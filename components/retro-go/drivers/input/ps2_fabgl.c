@@ -12,25 +12,35 @@
 #include <esp_timer.h>
 #include <esp_rom_sys.h>
 
-#define PS2_RING_SIZE       256
-#define PS2_EVT_QUEUE_SIZE  32
-#define PS2_BIT_TIMEOUT_US  2500
+#define PS2_RING_SIZE         64
+#define PS2_EVT_QUEUE_SIZE    32
+#define PS2_BIT_TIMEOUT_US    1500
+#define PS2_MIN_CLK_PERIOD_US 35
+#define PS2_MOUSE_GAP_US      4500
+
+typedef struct {
+    uint8_t byte;
+    uint8_t err_before;
+    uint32_t ts_us;
+} ps2_rx_item_t;
 
 typedef struct {
     gpio_num_t clk_gpio;
     gpio_num_t dat_gpio;
-    volatile uint8_t ring[PS2_RING_SIZE];
+    volatile ps2_rx_item_t ring[PS2_RING_SIZE];
     volatile uint8_t head;
     volatile uint8_t tail;
     volatile uint8_t bit_count;
     volatile uint8_t rx_word;
     volatile uint8_t rx_ones;
+    volatile uint8_t rx_err_pending;
     volatile int64_t last_bit_us;
     volatile uint32_t rx_errors;
+    volatile uint32_t ring_overflows;
 } ps2_port_t;
 
-static ps2_port_t s_kbd = { .clk_gpio = RG_GPIO_PS2_KBD_CLK, .dat_gpio = RG_GPIO_PS2_KBD_DAT };
-static ps2_port_t s_mouse = { .clk_gpio = RG_GPIO_PS2_MOUSE_CLK, .dat_gpio = RG_GPIO_PS2_MOUSE_DAT };
+static ps2_port_t s_kbd;
+static ps2_port_t s_mouse;
 
 static bool s_initialized = false;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -50,9 +60,16 @@ static uint8_t s_evt_head = 0;
 static uint8_t s_evt_tail = 0;
 
 static bool s_mouse_has_wheel = false;
+static uint8_t s_mouse_id = 0;
 static uint8_t s_m_pkt[4];
 static uint8_t s_m_idx = 0;
-static int64_t s_m_last_byte_us = 0;
+static bool s_m_need_gap = false;
+static bool s_m_have_ts = false;
+static uint32_t s_m_last_byte_us = 0;
+static uint32_t s_m_dropped_pkts = 0;
+static uint32_t s_m_last_logged_errs = 0;
+static uint32_t s_m_last_logged_drops = 0;
+static int64_t s_m_last_err_log_us = 0;
 static rg_mouse_t s_mouse_state = { .x = RG_SCREEN_WIDTH / 2, .y = RG_SCREEN_HEIGHT / 2 };
 static int s_mouse_sub_x = 0;
 static int s_mouse_sub_y = 0;
@@ -60,10 +77,19 @@ static int s_mouse_sub_y = 0;
 static void IRAM_ATTR ps2_clk_isr(void *arg)
 {
     ps2_port_t *p = (ps2_port_t *)arg;
-    int64_t now = esp_timer_get_time();
 
-    if (p->last_bit_us != 0 && (now - p->last_bit_us) > PS2_BIT_TIMEOUT_US)
+    // Reject sub-microsecond EMI / crosstalk glitches (e.g. from adjacent GPIO25 Audio DAC1)
+    if (gpio_ll_get_level(&GPIO, p->clk_gpio) != 0)
+        return;
+
+    int64_t now = esp_timer_get_time();
+    if (p->last_bit_us != 0 && (now - p->last_bit_us) < PS2_MIN_CLK_PERIOD_US)
+        return;
+
+    if (p->bit_count != 0 && p->last_bit_us != 0 && (now - p->last_bit_us) > PS2_BIT_TIMEOUT_US)
     {
+        p->rx_errors++;
+        p->rx_err_pending = 1;
         p->bit_count = 0;
         p->rx_word = 0;
         p->rx_ones = 0;
@@ -78,6 +104,7 @@ static void IRAM_ATTR ps2_clk_isr(void *arg)
         if (dat != 0)
         {
             p->rx_errors++;
+            p->rx_err_pending = 1;
             p->bit_count = 0;
             return;
         }
@@ -107,34 +134,57 @@ static void IRAM_ATTR ps2_clk_isr(void *arg)
             uint8_t next = (uint8_t)((p->head + 1) & (PS2_RING_SIZE - 1));
             if (next != p->tail)
             {
-                p->ring[p->head] = p->rx_word;
+                p->ring[p->head].byte = p->rx_word;
+                p->ring[p->head].err_before = p->rx_err_pending;
+                p->ring[p->head].ts_us = (uint32_t)now;
+                p->rx_err_pending = 0;
                 p->head = next;
+            }
+            else
+            {
+                p->rx_errors++;
+                p->ring_overflows++;
+                p->rx_err_pending = 1;
             }
         }
         else
         {
             p->rx_errors++;
+            p->rx_err_pending = 1;
         }
         p->bit_count = 0;
     }
 }
 
+static bool ps2_pop_item(ps2_port_t *p, ps2_rx_item_t *out)
+{
+    uint8_t tail = p->tail;
+    if (tail == p->head)
+        return false;
+    out->byte = p->ring[tail].byte;
+    out->err_before = p->ring[tail].err_before;
+    out->ts_us = p->ring[tail].ts_us;
+    p->tail = (uint8_t)((tail + 1) & (PS2_RING_SIZE - 1));
+    return true;
+}
+
 static bool ps2_pop_byte(ps2_port_t *p, uint8_t *out)
 {
-    if (p->tail == p->head)
+    ps2_rx_item_t item;
+    if (!ps2_pop_item(p, &item))
         return false;
-    *out = p->ring[p->tail];
-    p->tail = (uint8_t)((p->tail + 1) & (PS2_RING_SIZE - 1));
+    *out = item.byte;
     return true;
 }
 
 static void ps2_flush(ps2_port_t *p)
 {
-    uint8_t dummy;
-    while (ps2_pop_byte(p, &dummy)) {}
+    ps2_rx_item_t dummy;
+    while (ps2_pop_item(p, &dummy)) {}
     p->bit_count = 0;
     p->rx_word = 0;
     p->rx_ones = 0;
+    p->rx_err_pending = 0;
     p->last_bit_us = 0;
 }
 
@@ -223,6 +273,7 @@ cleanup:
     p->bit_count = 0;
     p->rx_word = 0;
     p->rx_ones = 0;
+    p->rx_err_pending = 0;
     p->last_bit_us = 0;
     gpio_intr_enable(p->clk_gpio);
     return ok;
@@ -286,8 +337,8 @@ static uint32_t recompute_gamepad_mask(void)
     // System buttons
     if (is_scancode_held(0x5A, false) || is_scancode_held(0x5A, true))  m |= RG_KEY_START;  // Enter / KP Enter
     if (is_scancode_held(0x59, false) || is_scancode_held(0x66, false)) m |= RG_KEY_SELECT; // R-Shift / Backspace
-    if (is_scancode_held(0x76, false) || is_scancode_held(0x05, false)) m |= RG_KEY_MENU;   // ESC / F1
-    if (is_scancode_held(0x06, false))                                  m |= RG_KEY_OPTION; // F2
+    if (is_scancode_held(0x76, false))                                  m |= RG_KEY_MENU;   // ESC only
+    if (is_scancode_held(0x06, false))                                  m |= RG_KEY_OPTION; // F2 only
     return m;
 }
 
@@ -426,6 +477,11 @@ void ps2_fabgl_init(void)
     if (s_initialized)
         return;
 
+    s_kbd.clk_gpio = RG_GPIO_PS2_KBD_CLK;
+    s_kbd.dat_gpio = RG_GPIO_PS2_KBD_DAT;
+    s_mouse.clk_gpio = RG_GPIO_PS2_MOUSE_CLK;
+    s_mouse.dat_gpio = RG_GPIO_PS2_MOUSE_DAT;
+
     esp_err_t err = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
     RG_ASSERT(err == ESP_OK || err == ESP_ERR_INVALID_STATE, "gpio_install_isr_service failed");
 
@@ -471,12 +527,19 @@ void ps2_fabgl_init(void)
             s_mouse_has_wheel = (mouse_id == 0x03 || mouse_id == 0x04);
     }
 
+    // 60 Hz sample rate matches VGA frame rate and leaves a ~13.5 ms inter-packet gap
     if (ps2_cmd_expect(&s_mouse, 0xF3, 0xFA, 100))
-        ps2_cmd_expect(&s_mouse, 100, 0xFA, 100);
+        ps2_cmd_expect(&s_mouse, 60, 0xFA, 100);
 
     bool mouse_stream = ps2_cmd_expect(&s_mouse, 0xF4, 0xFA, 150);
     ps2_flush(&s_mouse);
 
+    s_mouse_id = mouse_id;
+    s_m_idx = 0;
+    s_m_need_gap = false;
+    s_m_have_ts = false;
+    s_m_last_byte_us = 0;
+    s_m_dropped_pkts = 0;
     s_mouse_state.connected = mouse_bat || mouse_stream;
     s_mouse_state.has_wheel = s_mouse_has_wheel;
     s_initialized = true;
@@ -555,8 +618,12 @@ uint32_t ps2_fabgl_poll(void)
 
         if (!ext && pressed && !was_held)
         {
-            if (b == 0x03) s_hotkeys_latched |= RG_HOTKEY_QUICKSAVE;
-            if (b == 0x01) s_hotkeys_latched |= RG_HOTKEY_QUICKLOAD;
+            if (b == 0x05) s_hotkeys_latched |= RG_HOTKEY_ABOUT;     // F1 -> About
+            if (b == 0x0C) s_hotkeys_latched |= RG_HOTKEY_THEME;     // F4 -> Cycle Theme
+            if (b == 0x03) s_hotkeys_latched |= RG_HOTKEY_QUICKSAVE; // F5 -> Quick Save (in-game)
+            if (b == 0x83) s_hotkeys_latched |= RG_HOTKEY_BT_MENU;   // F7 -> BT & 2P Gamepads
+            if (b == 0x0A) s_hotkeys_latched |= RG_HOTKEY_WIFI_MENU; // F8 -> Wi-Fi Settings
+            if (b == 0x01) s_hotkeys_latched |= RG_HOTKEY_QUICKLOAD; // F9 -> Quick Load (in-game)
         }
 
         push_key_event(b, ext, pressed);
@@ -564,23 +631,77 @@ uint32_t ps2_fabgl_poll(void)
     }
 
     int64_t now_us = esp_timer_get_time();
-    if (s_m_idx > 0 && (now_us - s_m_last_byte_us) > 40000)
+    if (s_m_have_ts && (uint32_t)((uint32_t)now_us - s_m_last_byte_us) > PS2_MOUSE_GAP_US)
+    {
         s_m_idx = 0;
+        s_m_need_gap = false;
+    }
 
     uint8_t pkt_len = s_mouse_has_wheel ? 4 : 3;
-    while (ps2_pop_byte(&s_mouse, &b))
+    ps2_rx_item_t item;
+    while (ps2_pop_item(&s_mouse, &item))
     {
-        s_m_last_byte_us = now_us;
-        if (s_m_idx == 0 && (b & 0x08) == 0)
-            continue; // Sync bit 3 must be 1
-        s_m_pkt[s_m_idx++] = b;
+        uint32_t gap_us = s_m_have_ts ? (uint32_t)(item.ts_us - s_m_last_byte_us) : 100000U;
+        s_m_last_byte_us = item.ts_us;
+        s_m_have_ts = true;
+
+        if (gap_us > PS2_MOUSE_GAP_US)
+        {
+            s_m_idx = 0;
+            s_m_need_gap = false;
+        }
+
+        if (item.err_before)
+        {
+            s_m_idx = 0;
+            s_m_need_gap = true;
+            s_m_dropped_pkts++;
+            continue;
+        }
+
+        if (s_m_need_gap)
+            continue;
+
+        if (s_m_idx == 0)
+        {
+            // Bit 3 must be 1 (always-1 flag) and bits 7..6 (Y/X overflow) must be 0
+            if ((item.byte & 0x08) == 0 || (item.byte & 0xC0) != 0)
+            {
+                s_m_need_gap = true;
+                s_m_dropped_pkts++;
+                continue;
+            }
+        }
+
+        s_m_pkt[s_m_idx++] = item.byte;
 
         if (s_m_idx >= pkt_len)
         {
             s_m_idx = 0;
+
+            if (pkt_len == 4)
+            {
+                int8_t z_signed = (int8_t)s_m_pkt[3];
+                bool valid_z = (s_mouse_id == 0x03) ? (z_signed >= -8 && z_signed <= 7)
+                                                    : ((s_m_pkt[3] & 0xC0) == 0);
+                if (!valid_z)
+                {
+                    s_m_need_gap = true;
+                    s_m_dropped_pkts++;
+                    continue;
+                }
+            }
+
             uint8_t flags = s_m_pkt[0];
             int dx = (int)s_m_pkt[1] - ((flags & 0x10) ? 256 : 0);
             int dy = (int)s_m_pkt[2] - ((flags & 0x20) ? 256 : 0);
+            if (dx < -120 || dx > 120 || dy < -120 || dy > 120)
+            {
+                s_m_need_gap = true;
+                s_m_dropped_pkts++;
+                continue;
+            }
+
             int dz = 0;
             if (pkt_len == 4)
             {
@@ -591,8 +712,10 @@ uint32_t ps2_fabgl_poll(void)
             }
 
             taskENTER_CRITICAL(&s_lock);
+            uint8_t new_btns = flags & 0x07;
             s_mouse_state.connected = true;
-            s_mouse_state.buttons = flags & 0x07;
+            s_mouse_state.clicked |= (uint8_t)(new_btns & ~s_mouse_state.buttons);
+            s_mouse_state.buttons = new_btns;
             s_mouse_state.dx += dx;
             s_mouse_state.dy -= dy;
             s_mouse_state.wheel_delta += dz;
@@ -610,6 +733,18 @@ uint32_t ps2_fabgl_poll(void)
             if (s_mouse_state.y >= RG_SCREEN_HEIGHT) s_mouse_state.y = RG_SCREEN_HEIGHT - 1;
             taskEXIT_CRITICAL(&s_lock);
         }
+    }
+
+    uint32_t m_errs = s_mouse.rx_errors;
+    if ((m_errs != s_m_last_logged_errs || s_m_dropped_pkts != s_m_last_logged_drops) &&
+        (now_us - s_m_last_err_log_us) >= 3000000)
+    {
+        RG_LOGW("PS/2 mouse resync: rx_errs=%lu, dropped_pkts=%lu, ovf=%lu\n",
+                (unsigned long)m_errs, (unsigned long)s_m_dropped_pkts,
+                (unsigned long)s_mouse.ring_overflows);
+        s_m_last_logged_errs = m_errs;
+        s_m_last_logged_drops = s_m_dropped_pkts;
+        s_m_last_err_log_us = now_us;
     }
 
     if (s_mouse_state.connected)
@@ -662,6 +797,7 @@ bool ps2_fabgl_get_mouse(rg_mouse_t *out, bool reset_deltas)
         s_mouse_state.dx = 0;
         s_mouse_state.dy = 0;
         s_mouse_state.wheel_delta = 0;
+        s_mouse_state.clicked = 0;
     }
     bool connected = s_mouse_state.connected;
     taskEXIT_CRITICAL(&s_lock);

@@ -155,15 +155,25 @@
 
 	extern unsigned char *ROM_DATA;
 	extern unsigned char *M68K_RAM;
+#elif defined(RETRO_GO)
+
+	extern unsigned char *GWENESIS_ROM_DATA;
+	extern unsigned char *M68K_RAM;
 #else
 
 	extern unsigned char *ROM_DATA;
 	extern unsigned char M68K_RAM[];
 #endif
 
+#ifdef RETRO_GO
+#define FETCH8ROM(A) ((GWENESIS_ROM_DATA[((A) ^ 1)]))
+#define FETCH16ROM(A) ((*(unsigned short *)&GWENESIS_ROM_DATA[(A)]))
+#define FETCH32ROM(A) ( (*(unsigned int *)&GWENESIS_ROM_DATA[(A)] << 16) | (*(unsigned int *)&GWENESIS_ROM_DATA[(A)] >> 16) )
+#else
 #define FETCH8ROM(A) ((ROM_DATA[((A) ^ 1)]))
 #define FETCH16ROM(A) ((*(unsigned short *)&ROM_DATA[(A)]))
 #define FETCH32ROM(A) ( (*(unsigned int *)&ROM_DATA[(A)] << 16) | (*(unsigned int *)&ROM_DATA[(A)] >> 16) )
+#endif
 
 #if GNW_TARGET_MARIO !=0 || GNW_TARGET_ZELDA!=0
 

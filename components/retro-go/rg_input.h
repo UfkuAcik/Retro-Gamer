@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef enum
@@ -139,6 +140,7 @@ typedef struct
     int16_t dy;
     int8_t wheel_delta;
     uint8_t buttons;
+    uint8_t clicked;
     bool connected;
     bool has_wheel;
 } rg_mouse_t;
@@ -149,7 +151,53 @@ typedef enum
     RG_HOTKEY_TURBO     = (1 << 0),
     RG_HOTKEY_QUICKSAVE = (1 << 1),
     RG_HOTKEY_QUICKLOAD = (1 << 2),
+    RG_HOTKEY_ABOUT     = (1 << 3),
+    RG_HOTKEY_BT_MENU   = (1 << 4),
+    RG_HOTKEY_WIFI_MENU = (1 << 5),
+    RG_HOTKEY_THEME     = (1 << 6),
+    RG_HOTKEY_SEARCH    = (1 << 7),
+    RG_HOTKEY_ART_SWAP  = (1 << 8),
 } rg_hotkey_t;
+
+#define RG_BT_MAX_SLOTS 2
+
+typedef struct
+{
+    bool connected;
+    bool using_sd_map;
+    char controller_id[32];
+    char model_name[32];
+    char map_section[40];
+    uint64_t raw_mask;
+} rg_bt_slot_status_t;
+
+typedef struct
+{
+    bool enabled;
+    bool scanning;
+    bool connected;
+    bool using_sd_map;
+    uint8_t connected_count;
+    char controller_id[32];
+    char model_name[32];
+    char map_section[40];
+    uint64_t raw_mask;
+    rg_bt_slot_status_t slots[RG_BT_MAX_SLOTS];
+} rg_bt_status_t;
+
+typedef enum
+{
+    RG_MP_MODE_AUTO = 0,
+    RG_MP_MODE_SWAP = 1,
+    RG_MP_MODE_SOLO = 2,
+    RG_MP_MODE_COUNT
+} rg_mp_mode_t;
+
+uint32_t rg_input_read_gamepad_player(int player);
+void rg_input_set_mp_mode(rg_mp_mode_t mode);
+rg_mp_mode_t rg_input_get_mp_mode(void);
+const char *rg_input_get_mp_mode_name(rg_mp_mode_t mode);
+void rg_input_format_mp_route(char *buf, size_t len);
 
 void rg_input_set_kbd_layout(rg_kbd_layout_t layout);
 rg_kbd_layout_t rg_input_get_kbd_layout(void);
@@ -157,3 +205,13 @@ bool rg_input_pop_key_event(rg_kbd_event_t *out);
 bool rg_input_get_mouse(rg_mouse_t *out, bool reset_deltas);
 uint32_t rg_input_get_hotkeys(void);
 bool rg_input_consume_hotkey(rg_hotkey_t mask);
+
+void rg_bt_gamepad_init(void);
+void rg_bt_gamepad_deinit(void);
+uint32_t rg_input_get_bt_gamepad(void);
+bool rg_bt_gamepad_get_status(rg_bt_status_t *out);
+void rg_bt_gamepad_set_enabled(bool enabled);
+void rg_bt_gamepad_set_scanning(bool scanning);
+void rg_bt_gamepad_save_session_slots(void);
+bool rg_bt_gamepad_reload_mappings(void);
+void rg_bt_gamepad_forget_keys(void);

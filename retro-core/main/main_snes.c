@@ -236,10 +236,10 @@ void S9xDeinitDisplay(void)
 
 uint32_t S9xReadJoypad(int32_t port)
 {
-    if (port != 0)
+    if (port < 0 || port > 1)
         return 0;
 
-    uint32_t joystick = rg_input_read_gamepad();
+    uint32_t joystick = rg_input_read_gamepad_player(port);
     uint32_t joypad = 0;
 
     for (int i = 0; i < RG_COUNT(keymap.keys); ++i)
@@ -366,14 +366,26 @@ void snes_main(void)
     rg_system_set_tick_rate(Memory.ROMFramesPerSecond);
     app->frameskip = 3;
 
+#ifndef RG_TARGET_OLIMEX_FABGL
     bool menuCancelled = false;
     bool menuPressed = false;
+#endif
     int skipFrames = 0;
 
     while (1)
     {
         uint32_t joystick = rg_input_read_gamepad();
 
+#ifdef RG_TARGET_OLIMEX_FABGL
+        if (joystick & (RG_KEY_MENU | RG_KEY_OPTION))
+        {
+            if (joystick & RG_KEY_MENU)
+                rg_gui_game_menu();
+            else
+                rg_gui_options_menu();
+            continue;
+        }
+#else
         if (menuPressed && !(joystick & RG_KEY_MENU))
         {
             if (!menuCancelled)
@@ -394,6 +406,7 @@ void snes_main(void)
         {
             menuCancelled = true;
         }
+#endif
 
         int64_t startTime = rg_system_timer();
         bool drawFrame = (skipFrames == 0);

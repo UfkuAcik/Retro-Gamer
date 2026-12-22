@@ -344,7 +344,9 @@ static bool load_border_file(const char *filename)
     return false;
 }
 
+#ifndef RG_TARGET_OLIMEX_FABGL
 IRAM_ATTR
+#endif
 static void display_task(void *arg)
 {
     rg_task_msg_t msg;
@@ -669,7 +671,11 @@ void rg_display_init(void)
     rg_display_clear(C_BLACK);
     rg_task_delay(80); // Wait for the screen be cleared before turning on the backlight (40ms doesn't seem to be enough...)
     lcd_set_backlight(config.backlight);
+#ifdef RG_TARGET_OLIMEX_FABGL
+    display_task_queue = rg_task_create("rg_display", &display_task, NULL, 4 * 1024, RG_TASK_PRIORITY_4, 0);
+#else
     display_task_queue = rg_task_create("rg_display", &display_task, NULL, 4 * 1024, RG_TASK_PRIORITY_6, 1);
+#endif
     if (config.border_file)
         load_border_file(config.border_file);
     RG_LOGI("Display ready.\n");

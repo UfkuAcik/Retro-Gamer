@@ -1,6 +1,6 @@
-// Target definition: Olimex ESP32-SBC-FabGL (Rev A / Rev B)
-// MCU: ESP32-WROVER-E (4 MB Flash, 8 MB PSRAM)
+// Target architecture & features
 #define RG_TARGET_NAME             "OLIMEX-FABGL"
+#define RG_UNIFIED_APP             1
 #define RG_PROJECT_NAME            "Retro-Gamer"
 #define RG_PROJECT_CREDITS \
     "Retro-Gamer (Olimex ESP32-SBC-FabGL Port)\n" \
@@ -45,8 +45,9 @@
 #define RG_GPIO_VGA_HSYNC           GPIO_NUM_23
 #define RG_GPIO_VGA_VSYNC           GPIO_NUM_15
 
-// Input (PS/2 Keyboard & Mouse)
+// Input (PS/2 Keyboard & Mouse + Bluetooth Gamepad via Bluepad32)
 #define RG_INPUT_PS2_ENABLE         1
+#define RG_INPUT_BT_GAMEPAD_ENABLE  1
 #define RG_GAMEPAD_DEBOUNCE_PRESS   1
 #define RG_GAMEPAD_DEBOUNCE_RELEASE 1
 #define RG_GPIO_PS2_KBD_CLK         GPIO_NUM_33

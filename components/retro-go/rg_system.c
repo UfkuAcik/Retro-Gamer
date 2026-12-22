@@ -1,4 +1,7 @@
 #include "rg_system.h"
+#ifdef RG_TARGET_OLIMEX_FABGL
+#include "rg_ui_fabgl.h"
+#endif
 
 #include <sys/time.h>
 #include <stdarg.h>
@@ -137,7 +140,7 @@ static bool update_boot_config(const char *partition, const char *name, const ch
     {
         rg_storage_delete(RG_BASE_PATH_CONFIG "/boot.json");
     }
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) && !RG_UNIFIED_APP
     // Check if the OTA settings are already correct, and if so do not call esp_ota_set_boot_partition
     // This is simply to avoid an unecessary flash write...
     const esp_partition_t *current = esp_ota_get_boot_partition();
@@ -478,6 +481,13 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
     rg_input_set_kbd_layout((rg_kbd_layout_t)rg_settings_get_number(NS_GLOBAL, "KbdLayout", RG_KBD_LAYOUT_TR_Q));
 #endif
     app.configNs = rg_settings_get_string(NS_BOOT, SETTING_BOOT_NAME, app.configNs);
+#if RG_UNIFIED_APP
+    if (!app.configNs || !app.configNs[0] || strcmp(app.configNs, "retro-gamer") == 0 || strcmp(app.configNs, "launcher") == 0)
+    {
+        app.configNs = "launcher";
+        app.isLauncher = true;
+    }
+#endif
     app.bootArgs = rg_settings_get_string(NS_BOOT, SETTING_BOOT_ARGS, app.bootArgs);
     app.bootFlags = rg_settings_get_number(NS_BOOT, SETTING_BOOT_FLAGS, app.bootFlags);
     rg_display_init();
@@ -515,6 +525,9 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
 
     rg_gui_draw_hourglass();
     rg_audio_init(sampleRate);
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    rg_bt_gamepad_init();
+#endif
 
 #ifdef RG_TARGET_OLIMEX_FABGL
     rg_system_set_timezone(rg_settings_get_string(NS_GLOBAL, SETTING_TIMEZONE, "UTC-03:00"));
@@ -539,7 +552,11 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
     if (app.bootFlags & RG_BOOT_ONCE)
         update_boot_config(RG_APP_LAUNCHER, NULL, NULL, 0);
 
+#ifdef RG_TARGET_OLIMEX_FABGL
+    rg_task_create("rg_sysmon", &system_monitor_task, NULL, 3 * 1024, RG_TASK_PRIORITY_3, 0);
+#else
     rg_task_create("rg_sysmon", &system_monitor_task, NULL, 3 * 1024, RG_TASK_PRIORITY_5, -1);
+#endif
     app.initialized = true;
 
     update_memory_statistics();
@@ -557,9 +574,9 @@ static void task_wrapper(void *arg)
 {
     rg_task_t *task = arg;
     task->handle = xTaskGetCurrentTaskHandle();
-    task->queue = xQueueCreate(1, sizeof(rg_task_msg_t));
     (task->func)(task->arg);
-    vQueueDelete(task->queue);
+    if (task->queue)
+        vQueueDelete(task->queue);
     memset(task, 0, sizeof(rg_task_t));
     vTaskDelete(NULL);
 }
@@ -595,10 +612,16 @@ rg_task_t *rg_task_create(const char *name, void (*taskFunc)(void *arg), void *a
 
 #if defined(ESP_PLATFORM)
     TaskHandle_t handle = NULL;
+    task->queue = xQueueCreate(1, sizeof(rg_task_msg_t));
     if (affinity < 0)
         affinity = tskNO_AFFINITY;
-    if (xTaskCreatePinnedToCore(task_wrapper, name, stackSize, task, priority, &handle, affinity) == pdPASS)
+    if (task->queue && xTaskCreatePinnedToCore(task_wrapper, name, stackSize, task, priority, &handle, affinity) == pdPASS)
+    {
+        task->handle = handle;
         return task;
+    }
+    if (task->queue)
+        vQueueDelete(task->queue);
 #elif defined(RG_TARGET_SDL2)
     SDL_Thread *thread = SDL_CreateThread(task_wrapper, name, task);
     SDL_DetachThread(thread);
@@ -642,7 +665,7 @@ bool rg_task_send(rg_task_t *task, const rg_task_msg_t *msg)
 {
     RG_ASSERT_ARG(task && msg);
 #if defined(ESP_PLATFORM)
-    return xQueueSend(task->queue, msg, portMAX_DELAY) == pdTRUE;
+    return task->queue && xQueueSend(task->queue, msg, portMAX_DELAY) == pdTRUE;
 #elif defined(RG_TARGET_SDL2)
     while (task->msgWaiting > 0)
         continue;
@@ -693,7 +716,7 @@ size_t rg_task_messages_waiting(rg_task_t *task)
 {
     if (!task) task = rg_task_current();
 #if defined(ESP_PLATFORM)
-    return uxQueueMessagesWaiting(task->queue);
+    return (task && task->queue) ? uxQueueMessagesWaiting(task->queue) : 0;
 #elif defined(RG_TARGET_SDL2)
     return task->msgWaiting;
 #endif
@@ -848,7 +871,7 @@ void rg_system_tick(int busyTime)
     statistics.ticks++;
     // WDT_RELOAD(WDT_TIMEOUT);
 
-#if RG_INPUT_PS2_ENABLE
+#if RG_INPUT_PS2_ENABLE || RG_INPUT_BT_GAMEPAD_ENABLE
     if (busyTime > 0 && app.initialized && !app.isLauncher && !exitCalled)
     {
         static bool in_hotkey = false;
@@ -884,6 +907,34 @@ void rg_system_tick(int busyTime)
                 rg_emu_load_state(app.saveSlot);
                 rg_audio_set_mute(false);
             }
+            else if (rg_input_consume_hotkey(RG_HOTKEY_ABOUT))
+            {
+                rg_audio_set_mute(true);
+                rg_gui_about_menu();
+                rg_display_force_redraw();
+                rg_audio_set_mute(false);
+            }
+            else if (rg_input_consume_hotkey(RG_HOTKEY_BT_MENU))
+            {
+                rg_audio_set_mute(true);
+                rg_gui_bt_gamepad_menu();
+                rg_display_force_redraw();
+                rg_audio_set_mute(false);
+            }
+            else if (rg_input_consume_hotkey(RG_HOTKEY_WIFI_MENU))
+            {
+                rg_audio_set_mute(true);
+                rg_gui_wifi_menu();
+                rg_display_force_redraw();
+                rg_audio_set_mute(false);
+            }
+        #ifdef RG_TARGET_OLIMEX_FABGL
+            else if (rg_input_consume_hotkey(RG_HOTKEY_THEME))
+            {
+                rg_ui_set_theme_id(rg_ui_get_theme_id() + 1);
+                rg_settings_commit();
+            }
+        #endif
             in_hotkey = false;
         }
     }
@@ -916,7 +967,10 @@ static void shutdown_cleanup(void)
     rg_audio_deinit();                        // Disable sound ASAP to avoid audio garbage
     // rg_system_save_time();                    // RTC might save to storage, do it before
     rg_storage_deinit();                      // Unmount storage
-    rg_input_wait_for_key(RG_KEY_ALL, 0, -1); // Wait for all keys to be released (boot is sensitive to GPIO0,32,33)
+    rg_input_wait_for_key(RG_KEY_ALL, 0, 1500); // Bounded wait for key release
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    rg_bt_gamepad_deinit();
+#endif
     rg_input_deinit();                        // Now we can shutdown input
     rg_i2c_deinit();                          // Must be after input, sound, and rtc
     rg_display_deinit();                      // Do this very last to reduce flicker time
@@ -976,7 +1030,11 @@ void rg_system_switch_app(const char *partition, const char *name, const char *a
 
 bool rg_system_have_app(const char *app)
 {
-#if defined(ESP_PLATFORM)
+#if RG_UNIFIED_APP
+    return app && (strcmp(app, "launcher") == 0 || strcmp(app, "retro-gamer") == 0 ||
+                   strcmp(app, "retro-core") == 0 || strcmp(app, "gwenesis") == 0 ||
+                   strcmp(app, "prboom-go") == 0);
+#elif defined(ESP_PLATFORM)
     return esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, app) != NULL;
 #elif defined(RG_TARGET_SDL2)
     char exe[strlen(app) + 5];

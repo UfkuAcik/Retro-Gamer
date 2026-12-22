@@ -24,7 +24,35 @@ static bool pt_in(int px, int py, int x, int y, int w, int h)
     return px >= x && px < (x + w) && py >= y && py < (y + h);
 }
 
-static void drain_input(rg_mouse_t *out_mouse)
+typedef struct
+{
+    uint32_t prev;
+    int64_t repeat_due_us;
+} osd_bt_nav_t;
+
+static uint32_t poll_bt_nav(osd_bt_nav_t *nav, uint32_t *out_edge)
+{
+    uint32_t now_bt = rg_input_get_bt_gamepad();
+    uint32_t edge = now_bt & ~nav->prev;
+    uint32_t act = edge;
+    nav->prev = now_bt;
+
+    const uint32_t rep_mask = RG_KEY_UP | RG_KEY_DOWN | RG_KEY_LEFT | RG_KEY_RIGHT;
+    int64_t now = rg_system_timer();
+    if (edge & rep_mask)
+        nav->repeat_due_us = now + 350000;
+    else if ((now_bt & rep_mask) && now >= nav->repeat_due_us)
+    {
+        act |= (now_bt & rep_mask);
+        nav->repeat_due_us = now + 100000;
+    }
+
+    if (out_edge)
+        *out_edge = edge;
+    return act;
+}
+
+static void drain_input(rg_mouse_t *out_mouse, osd_bt_nav_t *bt_nav)
 {
     rg_kbd_event_t ev;
     rg_input_wait_for_key(RG_KEY_ALL, false, 600);
@@ -40,6 +68,12 @@ static void drain_input(rg_mouse_t *out_mouse)
     rg_input_get_mouse(&m, true);
     if (out_mouse)
         *out_mouse = m;
+    if (bt_nav)
+    {
+        bt_nav->prev = rg_input_get_bt_gamepad();
+        bt_nav->repeat_due_us = rg_system_timer() + 350000;
+    }
+    rg_input_consume_hotkey(0xFFFF);
 }
 
 static rg_image_t *load_slot_preview(const rg_emu_states_t *states, int slot_id)
@@ -155,7 +189,8 @@ int rg_osd_fabgl_slot_picker(const char *title, const char *rom_path)
     bool prev_cur = rg_vga_get_cursor_visible();
 
     rg_mouse_t m = {0};
-    drain_input(&m);
+    osd_bt_nav_t bt_nav = {0};
+    drain_input(&m, &bt_nav);
     uint8_t prev_btn = m.buttons;
     rg_vga_set_cursor(true, m.x, m.y);
 
@@ -197,6 +232,15 @@ int rg_osd_fabgl_slot_picker(const char *title, const char *rom_path)
         if (done)
             break;
 
+        {
+            uint32_t bt_edge = 0;
+            uint32_t bt_act = poll_bt_nav(&bt_nav, &bt_edge);
+            if (bt_act & RG_KEY_UP)      { sel = (sel + 3) % 4; }
+            else if (bt_act & RG_KEY_DOWN) { sel = (sel + 1) % 4; }
+            if (bt_edge & (RG_KEY_A | RG_KEY_START)) { result = sel; break; }
+            if (bt_edge & (RG_KEY_B | RG_KEY_MENU | RG_KEY_OPTION)) { result = -1; break; }
+        }
+
         if (rg_input_get_mouse(&m, true))
         {
             rg_vga_set_cursor(true, m.x, m.y);
@@ -224,7 +268,7 @@ int rg_osd_fabgl_slot_picker(const char *title, const char *rom_path)
             if (m.wheel_delta > 0) sel = (sel + 3) % 4;
             else if (m.wheel_delta < 0) sel = (sel + 1) % 4;
 
-            uint8_t pressed_btn = m.buttons & ~prev_btn;
+            uint8_t pressed_btn = (m.buttons & ~prev_btn) | m.clicked;
             prev_btn = m.buttons;
 
             if (pressed_btn & RG_MOUSE_BTN_RIGHT)
@@ -263,7 +307,7 @@ int rg_osd_fabgl_slot_picker(const char *title, const char *rom_path)
         rg_system_tick(0);
     }
 
-    drain_input(NULL);
+    drain_input(NULL, NULL);
     rg_vga_set_cursor(prev_cur, m.x, m.y);
     rg_surface_free(preview);
     free(buf);
@@ -284,6 +328,7 @@ enum
     OSD_ROW_DITHER,
     OSD_ROW_VOLUME,
     OSD_ROW_SPEED,
+    OSD_ROW_MP_MODE,
     OSD_ROW_EMU_OPTS,
     OSD_ROW_RESET,
     OSD_ROW_QUIT,
@@ -299,6 +344,7 @@ static const char *s_osd_labels[OSD_ROW_COUNT] = {
     "VGA Dither",
     "Volume",
     "Turbo / Speed",
+    "2P Control",
     "Palette & Emu",
     "Reset",
     "Main Menu",
@@ -343,19 +389,19 @@ static void draw_game_osd(rg_ui_canvas_t *c, const rg_ui_theme_t *t, const rg_ap
     snprintf(perf, sizeof(perf), "%dFPS %.1fM", (int)roundf(stats.totalFPS), stats.freeMemoryExt / (1024.0f * 1024.0f));
     rg_ui_draw_text_micro(c, 222, 7, 61, perf, t->text_sec, RG_UI_ALIGN_RIGHT);
 
-    // Left menu rows (x=5..164, y=23..190, 11 * 15px = 165px)
+    // Left menu rows (x=5..164, y=22..189, 12 * 14px = 168px)
     bool slot_used = states && states->slots[active_slot].is_used;
     for (int i = 0; i < OSD_ROW_COUNT; ++i)
     {
-        int ry = 23 + i * 15;
+        int ry = 22 + i * 14;
         bool is_sel = (i == sel);
         bool is_hov = (i == hover);
         bool disabled = (i == OSD_ROW_LOAD && !slot_used) || (i == OSD_ROW_EMU_OPTS && !has_emu_opts);
 
         uint16_t fill = is_sel ? t->bg_sel : (is_hov ? t->bg_hover : t->bg_card);
-        rg_ui_fill_rect(c, 5, ry, 159, 14, fill);
+        rg_ui_fill_rect(c, 5, ry, 159, 13, fill);
         if (is_sel)
-            rg_ui_fill_rect(c, 5, ry + 1, 2, 12, t->accent);
+            rg_ui_fill_rect(c, 5, ry + 1, 2, 11, t->accent);
 
         uint16_t fg = disabled ? t->text_muted : (is_sel ? t->text_pri : t->text_sec);
         if (i == OSD_ROW_QUIT && !disabled)
@@ -369,7 +415,7 @@ static void draw_game_osd(rg_ui_canvas_t *c, const rg_ui_theme_t *t, const rg_ap
 
         rg_ui_draw_text(c, 10, ry + 3, 94, label_buf, fg, RG_UI_ALIGN_LEFT);
 
-        // Right value column (x=104..161)
+        // Right value column (x=100..161)
         char val[20] = "";
         uint16_t vfg = is_sel ? t->accent : t->text_sec;
         switch (i)
@@ -388,9 +434,9 @@ static void draw_game_osd(rg_ui_canvas_t *c, const rg_ui_theme_t *t, const rg_ap
             {
                 int vol = rg_audio_get_volume();
                 int bar_w = (vol * 32) / 100;
-                rg_ui_draw_frame(c, 106, ry + 4, 34, 6, t->border, t->bg_input, true);
+                rg_ui_draw_frame(c, 106, ry + 3, 34, 6, t->border, t->bg_input, true);
                 if (bar_w > 0)
-                    rg_ui_fill_rect(c, 107, ry + 5, bar_w, 4, t->accent);
+                    rg_ui_fill_rect(c, 107, ry + 4, bar_w, 4, t->accent);
                 snprintf(val, sizeof(val), "%d%%", vol);
                 rg_ui_draw_text_micro(c, 141, ry + 4, 21, val, vfg, RG_UI_ALIGN_RIGHT);
                 val[0] = '\0';
@@ -398,6 +444,9 @@ static void draw_game_osd(rg_ui_canvas_t *c, const rg_ui_theme_t *t, const rg_ap
             }
             case OSD_ROW_SPEED:
                 snprintf(val, sizeof(val), "%.1fx", rg_system_get_app_speed());
+                break;
+            case OSD_ROW_MP_MODE:
+                snprintf(val, sizeof(val), "%s", rg_input_get_mp_mode_name(rg_input_get_mp_mode()));
                 break;
             case OSD_ROW_EMU_OPTS:
                 strcpy(val, has_emu_opts ? "Open >" : "-");
@@ -481,7 +530,8 @@ static void draw_game_osd(rg_ui_canvas_t *c, const rg_ui_theme_t *t, const rg_ap
                           t->text_muted, RG_UI_ALIGN_CENTER);
 }
 
-static bool adjust_row(int row, int dir, int *active_slot, bool *hard_reset, bool *need_redim)
+static bool adjust_row(int row, int dir, int *active_slot, bool *hard_reset, bool *need_redim,
+                       char *toast, size_t toast_len, int64_t *toast_until)
 {
     switch (row)
     {
@@ -515,6 +565,18 @@ static bool adjust_row(int row, int dir, int *active_slot, bool *hard_reset, boo
         {
             float sp = rg_system_get_app_speed() + dir * 0.5f;
             rg_system_set_app_speed(sp);
+            return true;
+        }
+        case OSD_ROW_MP_MODE:
+        {
+            int m_idx = ((int)rg_input_get_mp_mode() + dir + RG_MP_MODE_COUNT) % RG_MP_MODE_COUNT;
+            rg_input_set_mp_mode((rg_mp_mode_t)m_idx);
+            if (toast && toast_len > 0)
+            {
+                rg_input_format_mp_route(toast, toast_len);
+                if (toast_until)
+                    *toast_until = rg_system_timer() + 2000000;
+            }
             return true;
         }
         case OSD_ROW_RESET:
@@ -552,7 +614,8 @@ void rg_osd_fabgl_game_menu(void)
     int64_t toast_until = 0;
 
     rg_mouse_t m = {0};
-    drain_input(&m);
+    osd_bt_nav_t bt_nav = {0};
+    drain_input(&m, &bt_nav);
     uint8_t prev_btn = m.buttons;
     rg_vga_set_cursor(true, m.x, m.y);
 
@@ -598,14 +661,43 @@ void rg_osd_fabgl_game_menu(void)
                 continue;
             if (ev.scancode == 0x0175) { sel = (sel + OSD_ROW_COUNT - 1) % OSD_ROW_COUNT; dirty = true; }
             else if (ev.scancode == 0x0172) { sel = (sel + 1) % OSD_ROW_COUNT; dirty = true; }
-            else if (ev.scancode == 0x016B) { if (adjust_row(sel, -1, &active_slot, &hard_reset, &need_redim)) dirty = true; }
-            else if (ev.scancode == 0x0174) { if (adjust_row(sel, 1, &active_slot, &hard_reset, &need_redim)) dirty = true; }
+            else if (ev.scancode == 0x016B) { if (adjust_row(sel, -1, &active_slot, &hard_reset, &need_redim, toast, sizeof(toast), &toast_until)) dirty = true; }
+            else if (ev.scancode == 0x0174) { if (adjust_row(sel, 1, &active_slot, &hard_reset, &need_redim, toast, sizeof(toast), &toast_until)) dirty = true; }
             else if (ev.scancode == 0x005A || ev.scancode == 0x015A || ev.ascii == ' ') { action_id = sel; break; }
-            else if (ev.scancode == 0x0076 || ev.scancode == 0x0005) { exit_osd = true; break; }
+            else if (ev.scancode == 0x0076) { exit_osd = true; break; }
             else if (ev.ascii >= '0' && ev.ascii <= '3') { active_slot = ev.ascii - '0'; }
         }
         if (exit_osd)
             break;
+
+        {
+            uint32_t bt_edge = 0;
+            uint32_t bt_act = poll_bt_nav(&bt_nav, &bt_edge);
+            if (bt_act & RG_KEY_UP)
+            {
+                sel = (sel + OSD_ROW_COUNT - 1) % OSD_ROW_COUNT;
+                dirty = true;
+            }
+            else if (bt_act & RG_KEY_DOWN)
+            {
+                sel = (sel + 1) % OSD_ROW_COUNT;
+                dirty = true;
+            }
+            else if (bt_act & RG_KEY_LEFT)
+            {
+                if (adjust_row(sel, -1, &active_slot, &hard_reset, &need_redim, toast, sizeof(toast), &toast_until))
+                    dirty = true;
+            }
+            else if (bt_act & RG_KEY_RIGHT)
+            {
+                if (adjust_row(sel, 1, &active_slot, &hard_reset, &need_redim, toast, sizeof(toast), &toast_until))
+                    dirty = true;
+            }
+            if (bt_edge & (RG_KEY_A | RG_KEY_START))
+                action_id = sel;
+            else if (bt_edge & (RG_KEY_B | RG_KEY_MENU | RG_KEY_OPTION))
+                break;
+        }
 
         if (rg_input_get_mouse(&m, true))
         {
@@ -614,8 +706,8 @@ void rg_osd_fabgl_game_menu(void)
             int ly = m.y - OSD_Y;
 
             int new_hover = -1;
-            if (pt_in(lx, ly, 5, 23, 159, OSD_ROW_COUNT * 15))
-                new_hover = (ly - 23) / 15;
+            if (pt_in(lx, ly, 5, 22, 159, OSD_ROW_COUNT * 14))
+                new_hover = (ly - 22) / 14;
             else
             {
                 for (int s = 0; s < 4; ++s)
@@ -647,7 +739,7 @@ void rg_osd_fabgl_game_menu(void)
                 dirty = true;
             }
 
-            uint8_t pressed_btn = m.buttons & ~prev_btn;
+            uint8_t pressed_btn = (m.buttons & ~prev_btn) | m.clicked;
             prev_btn = m.buttons;
 
             if (pressed_btn & RG_MOUSE_BTN_RIGHT)
@@ -670,9 +762,9 @@ void rg_osd_fabgl_game_menu(void)
             }
             else if (action_id == OSD_ROW_SLOT || action_id == OSD_ROW_SCALING ||
                      action_id == OSD_ROW_DITHER || action_id == OSD_ROW_VOLUME ||
-                     action_id == OSD_ROW_SPEED)
+                     action_id == OSD_ROW_SPEED || action_id == OSD_ROW_MP_MODE)
             {
-                adjust_row(action_id, 1, &active_slot, &hard_reset, &need_redim);
+                adjust_row(action_id, 1, &active_slot, &hard_reset, &need_redim, toast, sizeof(toast), &toast_until);
                 dirty = true;
             }
             else if (action_id == OSD_ROW_SAVE || action_id == OSD_HIT_QUICK_SAVE)
@@ -687,7 +779,7 @@ void rg_osd_fabgl_game_menu(void)
                 }
                 need_redim = true;
                 dirty = true;
-                drain_input(&m);
+                drain_input(&m, &bt_nav);
                 prev_btn = m.buttons;
             }
             else if (action_id == OSD_ROW_LOAD || action_id == OSD_HIT_QUICK_LOAD)
@@ -698,7 +790,7 @@ void rg_osd_fabgl_game_menu(void)
                         break;
                     need_redim = true;
                     dirty = true;
-                    drain_input(&m);
+                    drain_input(&m, &bt_nav);
                     prev_btn = m.buttons;
                 }
             }
@@ -728,7 +820,7 @@ void rg_osd_fabgl_game_menu(void)
                 rg_display_force_redraw();
                 need_redim = true;
                 dirty = true;
-                drain_input(&m);
+                drain_input(&m, &bt_nav);
                 prev_btn = m.buttons;
             }
             else if (action_id == OSD_ROW_RESET)
@@ -751,7 +843,7 @@ void rg_osd_fabgl_game_menu(void)
         rg_system_tick(0);
     }
 
-    drain_input(NULL);
+    drain_input(NULL, NULL);
     rg_vga_set_cursor(false, 0, 0);
     rg_surface_free(preview);
     free(states);

@@ -8,6 +8,10 @@ else() # esp-idf 4.1 - 4.4
     set(COMPONENT_REQUIRES "spi_flash fatfs app_update esp_adc_cal json nvs_flash esp_wifi esp_http_client")
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../bluepad32/CMakeLists.txt" AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../btstack/CMakeLists.txt")
+    list(APPEND COMPONENT_REQUIRES "bt" "btstack" "bluepad32")
+endif()
+
 register_component()
 
 # Small size is preferred because of the small cache and most things here aren't performance sensitive!

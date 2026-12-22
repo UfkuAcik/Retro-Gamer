@@ -74,17 +74,26 @@ void rg_audio_init(int sampleRate)
     }
     ACQUIRE_DEVICE(1000);
 
-    char *driver_name = rg_settings_get_string(NS_GLOBAL, SETTING_DRIVER, "DEFAULT");
-    int device = rg_settings_get_number(NS_GLOBAL, SETTING_DEVICE, 0);
-    for (size_t i = 0; i < RG_COUNT(sinks); ++i)
+#ifdef RG_TARGET_OLIMEX_FABGL
+    if (rg_system_get_app()->isLauncher)
     {
-        if (strcmp(sinks[i].driver->name, driver_name) == 0 && sinks[i].device == device)
-            audio.sink = &sinks[i];
+        audio.sink = &sinks[0]; // Launcher emits no audio; save DMA RAM for BT + Wi-Fi
     }
-    free(driver_name);
+    else
+#endif
+    {
+        char *driver_name = rg_settings_get_string(NS_GLOBAL, SETTING_DRIVER, "DEFAULT");
+        int device = rg_settings_get_number(NS_GLOBAL, SETTING_DEVICE, 0);
+        for (size_t i = 0; i < RG_COUNT(sinks); ++i)
+        {
+            if (strcmp(sinks[i].driver->name, driver_name) == 0 && sinks[i].device == device)
+                audio.sink = &sinks[i];
+        }
+        free(driver_name);
 
-    if (!audio.sink) // Default to first non-dummy if no match found
-        audio.sink = &sinks[1 % RG_COUNT(sinks)];
+        if (!audio.sink) // Default to first non-dummy if no match found
+            audio.sink = &sinks[1 % RG_COUNT(sinks)];
+    }
 
     audio.filter = (int)rg_settings_get_number(NS_GLOBAL, SETTING_FILTER, 0);
     audio.volume = (int)rg_settings_get_number(NS_GLOBAL, SETTING_VOLUME, 50);

@@ -102,20 +102,9 @@ void osd_vsync(void)
     drawFrame = (skipFrames == 0);
 }
 
-void osd_input_read(uint8_t joypads[8])
+static inline uint8_t pce_map_buttons(uint32_t joystick)
 {
-    uint32_t joystick = rg_input_read_gamepad();
-    uint32_t buttons = 0;
-
-    if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
-    {
-        emulationPaused = true;
-        if (joystick & RG_KEY_MENU)
-            rg_gui_game_menu();
-        else
-            rg_gui_options_menu();
-        emulationPaused = false;
-    }
+    uint8_t buttons = 0;
 
     if (joystick & RG_KEY_LEFT)   buttons |= JOY_LEFT;
     if (joystick & RG_KEY_RIGHT)  buttons |= JOY_RIGHT;
@@ -126,7 +115,25 @@ void osd_input_read(uint8_t joypads[8])
     if (joystick & RG_KEY_START)  buttons |= JOY_RUN;
     if (joystick & RG_KEY_SELECT) buttons |= JOY_SELECT;
 
-    joypads[0] = buttons;
+    return buttons;
+}
+
+void osd_input_read(uint8_t joypads[8])
+{
+    uint32_t sys = rg_input_read_gamepad();
+
+    if (sys & (RG_KEY_MENU|RG_KEY_OPTION))
+    {
+        emulationPaused = true;
+        if (sys & RG_KEY_MENU)
+            rg_gui_game_menu();
+        else
+            rg_gui_options_menu();
+        emulationPaused = false;
+    }
+
+    joypads[0] = pce_map_buttons(rg_input_read_gamepad_player(0));
+    joypads[1] = pce_map_buttons(rg_input_read_gamepad_player(1));
 }
 
 static void audioTask(void *arg)

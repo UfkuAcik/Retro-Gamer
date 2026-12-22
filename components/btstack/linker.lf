@@ -1,0 +1,4 @@
+[mapping:btstack]
+archive: libbtstack.a
+entries:
+    * (extram_bss)

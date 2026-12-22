@@ -1,0 +1,4 @@
+[mapping:snes9x]
+archive: libsnes9x.a
+entries:
+    * (extram_bss)

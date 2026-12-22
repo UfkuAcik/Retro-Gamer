@@ -530,7 +530,11 @@ static void options_handler(rg_gui_option_t *dest)
     *dest++ = (rg_gui_option_t)RG_DIALOG_END;
 }
 
+#ifdef RG_UNIFIED_APP
+void prboom_app_main(void)
+#else
 void app_main()
+#endif
 {
     const rg_handlers_t handlers = {
         .loadState = &load_state_handler,
@@ -541,7 +545,11 @@ void app_main()
         .options = &options_handler,
     };
 
+#ifdef RG_UNIFIED_APP
+    app = rg_system_reinit(AUDIO_SAMPLE_RATE, &handlers, NULL);
+#else
     app = rg_system_init(AUDIO_SAMPLE_RATE, &handlers, NULL);
+#endif
     rg_system_set_tick_rate(TICRATE);
 
     SCREENWIDTH = RG_MIN(rg_display_get_width(), MAX_SCREENWIDTH);

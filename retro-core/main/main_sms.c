@@ -167,39 +167,49 @@ void sms_main(void)
     while (true)
     {
         const int64_t startTime = rg_system_timer();
-        uint32_t joystick = rg_input_read_gamepad();
+        uint32_t sys = rg_input_read_gamepad();
         bool drawFrame = !skipFrames;
         bool slowFrame = false;
 
-        if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
+        if (sys & (RG_KEY_MENU|RG_KEY_OPTION))
         {
-            if (joystick & RG_KEY_MENU)
+            if (sys & RG_KEY_MENU)
                 rg_gui_game_menu();
             else
                 rg_gui_options_menu();
             continue;
         }
 
+        uint32_t joy1 = IS_GG ? sys : rg_input_read_gamepad_player(0);
+        uint32_t joy2 = IS_GG ? 0   : rg_input_read_gamepad_player(1);
+
         input.pad[0] = 0x00;
         input.pad[1] = 0x00;
         input.system = 0x00;
 
-        if (joystick & RG_KEY_UP)    input.pad[0] |= INPUT_UP;
-        if (joystick & RG_KEY_DOWN)  input.pad[0] |= INPUT_DOWN;
-        if (joystick & RG_KEY_LEFT)  input.pad[0] |= INPUT_LEFT;
-        if (joystick & RG_KEY_RIGHT) input.pad[0] |= INPUT_RIGHT;
-        if (joystick & RG_KEY_A)     input.pad[0] |= INPUT_BUTTON2;
-        if (joystick & RG_KEY_B)     input.pad[0] |= INPUT_BUTTON1;
+        if (joy1 & RG_KEY_UP)    input.pad[0] |= INPUT_UP;
+        if (joy1 & RG_KEY_DOWN)  input.pad[0] |= INPUT_DOWN;
+        if (joy1 & RG_KEY_LEFT)  input.pad[0] |= INPUT_LEFT;
+        if (joy1 & RG_KEY_RIGHT) input.pad[0] |= INPUT_RIGHT;
+        if (joy1 & RG_KEY_A)     input.pad[0] |= INPUT_BUTTON2;
+        if (joy1 & RG_KEY_B)     input.pad[0] |= INPUT_BUTTON1;
+
+        if (joy2 & RG_KEY_UP)    input.pad[1] |= INPUT_UP;
+        if (joy2 & RG_KEY_DOWN)  input.pad[1] |= INPUT_DOWN;
+        if (joy2 & RG_KEY_LEFT)  input.pad[1] |= INPUT_LEFT;
+        if (joy2 & RG_KEY_RIGHT) input.pad[1] |= INPUT_RIGHT;
+        if (joy2 & RG_KEY_A)     input.pad[1] |= INPUT_BUTTON2;
+        if (joy2 & RG_KEY_B)     input.pad[1] |= INPUT_BUTTON1;
 
         if (IS_SMS)
         {
-            if (joystick & RG_KEY_START)  input.system |= INPUT_PAUSE;
-            if (joystick & RG_KEY_SELECT) input.system |= INPUT_START;
+            if ((joy1 | joy2) & RG_KEY_START)  input.system |= INPUT_PAUSE;
+            if ((joy1 | joy2) & RG_KEY_SELECT) input.system |= INPUT_START;
         }
         else if (IS_GG)
         {
-            if (joystick & RG_KEY_START)  input.system |= INPUT_START;
-            if (joystick & RG_KEY_SELECT) input.system |= INPUT_PAUSE;
+            if (joy1 & RG_KEY_START)  input.system |= INPUT_START;
+            if (joy1 & RG_KEY_SELECT) input.system |= INPUT_PAUSE;
         }
         else // Coleco
         {
@@ -212,7 +222,7 @@ void sms_main(void)
                 colecoKeyDecay--;
             }
 
-            if (joystick & RG_KEY_START)
+            if ((joy1 | joy2) & RG_KEY_START)
             {
                 rg_gui_draw_text(RG_GUI_CENTER, RG_GUI_CENTER, 0, _("To start, try: 1 or * or #"), C_YELLOW, C_BLACK, RG_TEXT_BIGGER);
                 rg_audio_set_mute(true);
@@ -230,7 +240,7 @@ void sms_main(void)
                 colecoKeyDecay = 4;
                 continue;
             }
-            else if (joystick & RG_KEY_SELECT)
+            else if ((joy1 | joy2) & RG_KEY_SELECT)
             {
                 rg_task_delay(100);
                 system_reset();

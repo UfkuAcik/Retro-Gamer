@@ -3,6 +3,9 @@
 #if RG_INPUT_PS2_ENABLE
 #include "drivers/input/ps2_fabgl.h"
 #endif
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+#include "drivers/input/bt_gamepad_fabgl.h"
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -42,9 +45,14 @@ static rg_keymap_serial_t keymap_serial[] = RG_GAMEPAD_SERIAL_MAP;
 static rg_keymap_virt_t keymap_virt[] = RG_GAMEPAD_VIRT_MAP;
 #endif
 static bool input_task_running = false;
-static uint32_t gamepad_state = -1; // _Atomic
+static volatile uint32_t gamepad_state = -1; // _Atomic
+static volatile uint32_t gamepad_state_p1 = 0;
+static volatile uint32_t gamepad_state_p2 = 0;
+static rg_mp_mode_t mp_mode = RG_MP_MODE_AUTO;
 static uint32_t gamepad_mapped = 0;
 static rg_battery_t battery_state = {0};
+
+#define SETTING_MP_MODE "MpMode"
 
 #define UPDATE_GLOBAL_MAP(keymap)                 \
     for (size_t i = 0; i < RG_COUNT(keymap); ++i) \
@@ -107,9 +115,21 @@ bool rg_input_read_battery_raw(rg_battery_t *out)
     return true;
 }
 
-bool rg_input_read_gamepad_raw(uint32_t *out)
+static inline uint32_t apply_virt_map(uint32_t state)
 {
-    uint32_t state = 0;
+#if defined(RG_GAMEPAD_VIRT_MAP)
+    for (size_t i = 0; i < RG_COUNT(keymap_virt); ++i)
+    {
+        if (state == keymap_virt[i].src)
+            return keymap_virt[i].key;
+    }
+#endif
+    return state;
+}
+
+static bool read_gamepad_players_raw(uint32_t *out_combined, uint32_t *out_p1, uint32_t *out_p2)
+{
+    uint32_t base = 0;
 
 #if defined(RG_GAMEPAD_ADC_MAP)
     static int old_adc_values[RG_COUNT(keymap_adc)];
@@ -120,9 +140,7 @@ bool rg_input_read_gamepad_raw(uint32_t *out)
         if (value >= mapping->min && value <= mapping->max)
         {
             if (abs(old_adc_values[i] - value) < RG_GAMEPAD_ADC_FILTER_WINDOW)
-                state |= mapping->key;
-            // else
-            //     RG_LOGD("Rejected input: %d", old_adc_values[i] - value);
+                base |= mapping->key;
             old_adc_values[i] = value;
         }
     }
@@ -133,7 +151,7 @@ bool rg_input_read_gamepad_raw(uint32_t *out)
     {
         const rg_keymap_gpio_t *mapping = &keymap_gpio[i];
         if (gpio_get_level(mapping->num) == mapping->level)
-            state |= mapping->key;
+            base |= mapping->key;
     }
 #endif
 
@@ -159,7 +177,7 @@ bool rg_input_read_gamepad_raw(uint32_t *out)
         {
             const rg_keymap_i2c_t *mapping = &keymap_i2c[i];
             if (((buttons >> mapping->num) & 1) == mapping->level)
-                state |= mapping->key;
+                base |= mapping->key;
         }
     }
 #endif
@@ -174,7 +192,7 @@ bool rg_input_read_gamepad_raw(uint32_t *out)
         if (mapping->src < 0 || mapping->src >= numkeys)
             continue;
         if (keys[mapping->src])
-            state |= mapping->key;
+            base |= mapping->key;
     }
 #else
 #warning "not implemented"
@@ -199,56 +217,129 @@ bool rg_input_read_gamepad_raw(uint32_t *out)
     {
         const rg_keymap_serial_t *mapping = &keymap_serial[i];
         if (((buttons >> mapping->num) & 1) == mapping->level)
-            state |= mapping->key;
+            base |= mapping->key;
     }
 #endif
 
+    uint32_t kbd = 0;
 #if RG_INPUT_PS2_ENABLE
-    state |= ps2_fabgl_poll();
+    kbd = ps2_fabgl_poll();
 #endif
 
-#if defined(RG_GAMEPAD_VIRT_MAP)
-    for (size_t i = 0; i < RG_COUNT(keymap_virt); ++i)
+    uint32_t bt0 = 0, bt1 = 0;
+    bool bt0_conn = false, bt1_conn = false;
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    bt0 = bt_gamepad_fabgl_poll_slot(0, &bt0_conn);
+    bt1 = bt_gamepad_fabgl_poll_slot(1, &bt1_conn);
+#endif
+
+    int bt_count = (bt0_conn ? 1 : 0) + (bt1_conn ? 1 : 0);
+    uint32_t bt_primary = bt0_conn ? bt0 : (bt1_conn ? bt1 : 0);
+    uint32_t bt_secondary = (bt0_conn && bt1_conn) ? bt1 : 0;
+    uint32_t p1 = 0;
+    uint32_t p2 = 0;
+
+    switch (mp_mode)
     {
-        if (state == keymap_virt[i].src)
-            state = keymap_virt[i].key;
+        case RG_MP_MODE_AUTO:
+            if (bt_count == 0)
+            {
+                p1 = base | kbd;
+                p2 = 0;
+            }
+            else
+            {
+                // Whenever any BT gamepad is connected, BT is always Player 1;
+                // Player 2 combines the 2nd BT gamepad (if any) and PS/2 keyboard.
+                p1 = base | bt_primary;
+                p2 = bt_secondary | kbd;
+            }
+            break;
+        case RG_MP_MODE_SWAP:
+            if (bt_count == 0)
+            {
+                p1 = base | kbd;
+                p2 = 0;
+            }
+            else if (bt_count == 1)
+            {
+                p1 = base | bt_primary;
+                p2 = kbd;
+            }
+            else
+            {
+                p1 = base | bt1;
+                p2 = bt0 | kbd;
+            }
+            break;
+        case RG_MP_MODE_SOLO:
+        default:
+            p1 = base | bt_primary | kbd;
+            p2 = bt_secondary;
+            break;
     }
-#endif
 
-    if (out)
-        *out = state;
+    uint32_t combined = apply_virt_map(base | kbd | bt0 | bt1);
+    p1 = apply_virt_map(p1);
+    p2 = apply_virt_map(p2);
+
+    if (out_combined)
+        *out_combined = combined;
+    if (out_p1)
+        *out_p1 = p1;
+    if (out_p2)
+        *out_p2 = p2;
     return true;
+}
+
+bool rg_input_read_gamepad_raw(uint32_t *out)
+{
+    return read_gamepad_players_raw(out, NULL, NULL);
+}
+
+static inline uint32_t debounce_keys(uint8_t hist[RG_KEY_COUNT], uint32_t raw, uint32_t cur)
+{
+    const uint32_t press_mask = (1U << RG_GAMEPAD_DEBOUNCE_PRESS) - 1;
+    const uint32_t release_mask = (1U << RG_GAMEPAD_DEBOUNCE_RELEASE) - 1;
+
+    for (int i = 0; i < RG_KEY_COUNT; ++i)
+    {
+        uint32_t val = ((uint32_t)hist[i] << 1) | ((raw >> i) & 1U);
+        hist[i] = (uint8_t)(val & 0xFF);
+
+        if ((val & press_mask) == press_mask)
+            cur |= (1U << i);
+        else if ((val & release_mask) == 0)
+            cur &= ~(1U << i);
+    }
+    return cur;
 }
 
 static void input_task(void *arg)
 {
-    uint8_t debounce[RG_KEY_COUNT];
+    uint8_t debounce[3][RG_KEY_COUNT];
     uint32_t local_gamepad_state = 0;
-    uint32_t state;
+    uint32_t local_p1 = 0;
+    uint32_t local_p2 = 0;
+    uint32_t state = 0, raw_p1 = 0, raw_p2 = 0;
     int64_t next_battery_update = 0;
 
-    // Start the task with debounce history full to allow a button held during boot to be detected
-    memset(debounce, 0xFF, sizeof(debounce));
+    // Start the combined mask with debounce history full to detect a button held during boot,
+    // while keeping per-player masks clean at startup.
+    memset(debounce[0], 0xFF, sizeof(debounce[0]));
+    memset(debounce[1], 0x00, sizeof(debounce[1]));
+    memset(debounce[2], 0x00, sizeof(debounce[2]));
     input_task_running = true;
 
     while (input_task_running)
     {
-        if (rg_input_read_gamepad_raw(&state))
+        if (read_gamepad_players_raw(&state, &raw_p1, &raw_p2))
         {
-            for (int i = 0; i < RG_KEY_COUNT; ++i)
-            {
-                uint32_t val = ((debounce[i] << 1) | ((state >> i) & 1));
-                debounce[i] = val & 0xFF;
-
-                if ((val & ((1 << RG_GAMEPAD_DEBOUNCE_PRESS) - 1)) == ((1 << RG_GAMEPAD_DEBOUNCE_PRESS) - 1))
-                {
-                    local_gamepad_state |= (1 << i); // Pressed
-                }
-                else if ((val & ((1 << RG_GAMEPAD_DEBOUNCE_RELEASE) - 1)) == 0)
-                {
-                    local_gamepad_state &= ~(1 << i); // Released
-                }
-            }
+            local_gamepad_state = debounce_keys(debounce[0], state, local_gamepad_state);
+            local_p1 = debounce_keys(debounce[1], raw_p1, local_p1);
+            local_p2 = debounce_keys(debounce[2], raw_p2, local_p2);
+            gamepad_state_p1 = local_p1;
+            gamepad_state_p2 = local_p2;
             gamepad_state = local_gamepad_state;
         }
 
@@ -270,6 +361,8 @@ static void input_task(void *arg)
     }
 
     input_task_running = false;
+    gamepad_state_p1 = 0;
+    gamepad_state_p2 = 0;
     gamepad_state = -1;
 }
 
@@ -345,6 +438,8 @@ void rg_input_init(void)
 #if RG_INPUT_PS2_ENABLE
     RG_LOGI("Initializing PS/2 keyboard & mouse driver...");
     ps2_fabgl_init();
+#endif
+#if RG_INPUT_PS2_ENABLE || RG_INPUT_BT_GAMEPAD_ENABLE
     gamepad_mapped |= RG_KEY_UP | RG_KEY_DOWN | RG_KEY_LEFT | RG_KEY_RIGHT |
                       RG_KEY_A | RG_KEY_B | RG_KEY_X | RG_KEY_Y |
                       RG_KEY_L | RG_KEY_R | RG_KEY_START | RG_KEY_SELECT |
@@ -370,6 +465,11 @@ void rg_input_init(void)
         RG_LOGE("Only ADC1 and ADC2 are supported for ADC battery driver!");
     }
 #endif
+
+    int stored_mp = (int)rg_settings_get_number(NS_GLOBAL, SETTING_MP_MODE, RG_MP_MODE_AUTO);
+    if (stored_mp < 0 || stored_mp >= RG_MP_MODE_COUNT)
+        stored_mp = RG_MP_MODE_AUTO;
+    mp_mode = (rg_mp_mode_t)stored_mp;
 
     // The first read returns bogus data in some drivers, waste it.
     rg_input_read_gamepad_raw(NULL);
@@ -403,6 +503,70 @@ uint32_t rg_input_read_gamepad(void)
     SDL_PumpEvents();
 #endif
     return gamepad_state;
+}
+
+uint32_t rg_input_read_gamepad_player(int player)
+{
+    if (player == 0)
+        return gamepad_state_p1;
+    if (player == 1)
+        return gamepad_state_p2;
+    return 0;
+}
+
+void rg_input_set_mp_mode(rg_mp_mode_t mode)
+{
+    if ((int)mode < 0 || mode >= RG_MP_MODE_COUNT)
+        mode = RG_MP_MODE_AUTO;
+    mp_mode = mode;
+    rg_settings_set_number(NS_GLOBAL, SETTING_MP_MODE, (double)mode);
+}
+
+rg_mp_mode_t rg_input_get_mp_mode(void)
+{
+    return mp_mode;
+}
+
+const char *rg_input_get_mp_mode_name(rg_mp_mode_t mode)
+{
+    switch (mode)
+    {
+        case RG_MP_MODE_AUTO: return "Auto (2P)";
+        case RG_MP_MODE_SWAP: return "Swap BT";
+        case RG_MP_MODE_SOLO: return "1P Solo";
+        default:              return "Auto (2P)";
+    }
+}
+
+void rg_input_format_mp_route(char *buf, size_t len)
+{
+    if (!buf || len == 0)
+        return;
+
+    int bt_count = 0;
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    bt_count = bt_gamepad_fabgl_connected_count();
+#endif
+
+    const char *str = "P1:Kbd P2:Off";
+    switch (mp_mode)
+    {
+        case RG_MP_MODE_AUTO:
+            if (bt_count >= 2)      str = "P1:BT1 P2:BT2+Kbd";
+            else if (bt_count == 1) str = "P1:BT1 P2:Kbd";
+            else                    str = "P1:Kbd P2:Off";
+            break;
+        case RG_MP_MODE_SWAP:
+            if (bt_count >= 2)      str = "P1:BT2 P2:BT1+Kbd";
+            else if (bt_count == 1) str = "P1:BT1 P2:Kbd";
+            else                    str = "P1:Kbd P2:Off";
+            break;
+        case RG_MP_MODE_SOLO:
+        default:
+            str = (bt_count >= 2) ? "P1:BT1+Kbd P2:BT2" : (bt_count == 1 ? "P1:BT1+Kbd P2:Off" : "P1:Kbd P2:Off");
+            break;
+    }
+    snprintf(buf, len, "%s", str);
 }
 
 bool rg_input_key_is_pressed(rg_key_t mask)
@@ -492,19 +656,101 @@ bool rg_input_get_mouse(rg_mouse_t *out, bool reset_deltas)
 
 uint32_t rg_input_get_hotkeys(void)
 {
+    uint32_t hk = 0;
 #if RG_INPUT_PS2_ENABLE
-    return ps2_fabgl_get_hotkeys();
+    hk |= ps2_fabgl_get_hotkeys();
+#endif
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    hk |= bt_gamepad_fabgl_get_hotkeys();
+#endif
+    return hk;
+}
+
+bool rg_input_consume_hotkey(rg_hotkey_t mask)
+{
+    bool hit = false;
+#if RG_INPUT_PS2_ENABLE
+    if (ps2_fabgl_consume_hotkey(mask))
+        hit = true;
+#endif
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    if (bt_gamepad_fabgl_consume_hotkey(mask))
+        hit = true;
+#endif
+    return hit;
+}
+
+void rg_bt_gamepad_init(void)
+{
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    bt_gamepad_fabgl_init();
+#endif
+}
+
+void rg_bt_gamepad_deinit(void)
+{
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    bt_gamepad_fabgl_deinit();
+#endif
+}
+
+uint32_t rg_input_get_bt_gamepad(void)
+{
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    return bt_gamepad_fabgl_poll();
 #else
     return 0;
 #endif
 }
 
-bool rg_input_consume_hotkey(rg_hotkey_t mask)
+bool rg_bt_gamepad_get_status(rg_bt_status_t *out)
 {
-#if RG_INPUT_PS2_ENABLE
-    return ps2_fabgl_consume_hotkey(mask);
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    return bt_gamepad_fabgl_get_status(out);
 #else
-    (void)mask;
+    if (out)
+        memset(out, 0, sizeof(*out));
     return false;
+#endif
+}
+
+void rg_bt_gamepad_set_enabled(bool enabled)
+{
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    bt_gamepad_fabgl_set_enabled(enabled);
+#else
+    (void)enabled;
+#endif
+}
+
+void rg_bt_gamepad_set_scanning(bool scanning)
+{
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    bt_gamepad_fabgl_set_scanning(scanning);
+#else
+    (void)scanning;
+#endif
+}
+
+void rg_bt_gamepad_save_session_slots(void)
+{
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    bt_gamepad_fabgl_save_session_slots();
+#endif
+}
+
+bool rg_bt_gamepad_reload_mappings(void)
+{
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    return bt_gamepad_fabgl_reload_mappings();
+#else
+    return false;
+#endif
+}
+
+void rg_bt_gamepad_forget_keys(void)
+{
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    bt_gamepad_fabgl_forget_keys();
 #endif
 }

@@ -1023,9 +1023,35 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
 #else
     rg_task_delay(80);
 #endif
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    rg_bt_status_t prev_bt = {0};
+    rg_bt_gamepad_get_status(&prev_bt);
+#endif
 
     while (event != RG_DIALOG_SELECT && event != RG_DIALOG_CANCEL)
     {
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+        if (shadow_options_count > 0)
+        {
+            rg_bt_status_t cur_bt;
+            rg_bt_gamepad_get_status(&cur_bt);
+            bool bt_changed = (cur_bt.enabled != prev_bt.enabled ||
+                               cur_bt.scanning != prev_bt.scanning ||
+                               cur_bt.connected_count != prev_bt.connected_count ||
+                               cur_bt.slots[0].connected != prev_bt.slots[0].connected ||
+                               cur_bt.slots[1].connected != prev_bt.slots[1].connected);
+            if (bt_changed)
+            {
+                prev_bt = cur_bt;
+                for (size_t i = 0; i < options_count; i++)
+                {
+                    if (options[i].update_cb)
+                        options[i].update_cb(&options[i], RG_DIALOG_UPDATE);
+                }
+                redraw = true;
+            }
+        }
+#endif
         // TO DO: Add acceleration!
         joystick_old = ((rg_system_timer() - joystick_last) > 300000) ? 0 : joystick;
         joystick = rg_input_read_gamepad();
@@ -1055,11 +1081,11 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
                 event = callback(&options[sel], RG_DIALOG_NEXT);
                 redraw = true;
             }
-            else if (joystick & RG_KEY_A && callback) {
+            else if ((joystick & (RG_KEY_A | RG_KEY_START)) && callback) {
                 event = callback(&options[sel], RG_DIALOG_ENTER);
                 redraw = true;
             }
-            else if (joystick & RG_KEY_A && active_selection) {
+            else if ((joystick & (RG_KEY_A | RG_KEY_START)) && active_selection) {
                 event = RG_DIALOG_SELECT;
             }
 
@@ -1102,7 +1128,7 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
                 skip_dir = 1;
             }
 
-            uint8_t pressed_btn = m.buttons & ~prev_btn;
+            uint8_t pressed_btn = (m.buttons & ~prev_btn) | m.clicked;
             prev_btn = m.buttons;
 
             if (pressed_btn & RG_MOUSE_BTN_RIGHT)
@@ -1194,6 +1220,9 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
     }
 
     rg_input_wait_for_key(joystick, false, 1000);
+#if RG_INPUT_PS2_ENABLE || RG_INPUT_BT_GAMEPAD_ENABLE
+    rg_input_consume_hotkey(0xFFFF);
+#endif
 #ifdef RG_TARGET_OLIMEX_FABGL
     {
         rg_kbd_event_t kev;
@@ -1522,6 +1551,8 @@ char *rg_gui_input_str(const char *title, const char *message, const char *defau
     }
     uint8_t prev_btn = m.buttons;
     rg_vga_set_cursor(true, m.x, m.y);
+    uint32_t bt_prev = rg_input_get_bt_gamepad();
+    int64_t bt_repeat_due = rg_system_timer() + 350000;
 #endif
 
     while (true)
@@ -1607,6 +1638,94 @@ char *rg_gui_input_str(const char *title, const char *message, const char *defau
         if (done_input)
             break;
 
+        // Bluetooth gamepad navigation for the virtual keyboard
+        {
+            uint32_t bt_now = rg_input_get_bt_gamepad();
+            uint32_t bt_edge = bt_now & ~bt_prev;
+            uint32_t bt_act = bt_edge;
+            bt_prev = bt_now;
+
+            const uint32_t rep_mask = RG_KEY_UP | RG_KEY_DOWN | RG_KEY_LEFT | RG_KEY_RIGHT;
+            int64_t tnow = rg_system_timer();
+            if (bt_edge & rep_mask)
+                bt_repeat_due = tnow + 350000;
+            else if ((bt_now & rep_mask) && tnow >= bt_repeat_due)
+            {
+                bt_act |= (bt_now & rep_mask);
+                bt_repeat_due = tnow + 100000;
+            }
+
+            if (bt_act & RG_KEY_LEFT)
+            {
+                if (--cursor_pos < 0)
+                    cursor_pos = (current_layout->columns * current_layout->rows) - 1;
+                redraw = true;
+            }
+            else if (bt_act & RG_KEY_RIGHT)
+            {
+                if (++cursor_pos >= (int)(current_layout->columns * current_layout->rows))
+                    cursor_pos = 0;
+                redraw = true;
+            }
+            else if (bt_act & RG_KEY_UP)
+            {
+                cursor_pos -= current_layout->columns;
+                if (cursor_pos < 0)
+                    cursor_pos += current_layout->columns * current_layout->rows;
+                redraw = true;
+            }
+            else if (bt_act & RG_KEY_DOWN)
+            {
+                cursor_pos += current_layout->columns;
+                if (cursor_pos >= (int)(current_layout->columns * current_layout->rows))
+                    cursor_pos -= current_layout->columns * current_layout->rows;
+                redraw = true;
+            }
+            else if (bt_edge & RG_KEY_A)
+            {
+                if (input_length < (int)sizeof(input_buffer) - 5)
+                {
+                    const char *layout_ptr = current_layout->layout;
+                    int key = 0;
+                    for (int i = 0; i <= cursor_pos; ++i)
+                        key = rg_utf8_decode(&layout_ptr);
+                    input_length += rg_utf8_encode(&input_buffer[input_length], key);
+                    input_buffer[input_length] = '\0';
+                    redraw = true;
+                }
+            }
+            else if (bt_edge & RG_KEY_B)
+            {
+                while (input_length > 0)
+                {
+                    const char *ptr = &input_buffer[--input_length];
+                    if (rg_utf8_decode(&ptr) != -1)
+                        break;
+                }
+                input_buffer[input_length] = '\0';
+                redraw = true;
+            }
+            else if (bt_edge & (RG_KEY_SELECT | RG_KEY_L | RG_KEY_R))
+            {
+                layout_idx = (layout_idx + 1) % RG_COUNT(keyboard_layouts);
+                current_layout = &keyboard_layouts[layout_idx];
+                cursor_pos = 0;
+                redraw = true;
+                redraws = 0;
+            }
+            else if (bt_edge & RG_KEY_START)
+            {
+                done_input = true;
+            }
+            else if (bt_edge & (RG_KEY_MENU | RG_KEY_OPTION))
+            {
+                cancelled = true;
+                done_input = true;
+            }
+        }
+        if (done_input)
+            break;
+
         if (rg_input_get_mouse(&m, true))
         {
             rg_vga_set_cursor(true, m.x, m.y);
@@ -1617,7 +1736,7 @@ char *rg_gui_input_str(const char *title, const char *message, const char *defau
             const int kbd_x = (gui.screen_width - kbd_w) / 2;
             const int kbd_y = gui.screen_height - kbd_h - 40;
 
-            uint8_t pressed_btn = m.buttons & ~prev_btn;
+            uint8_t pressed_btn = (m.buttons & ~prev_btn) | m.clicked;
             prev_btn = m.buttons;
 
             if (pressed_btn & RG_MOUSE_BTN_RIGHT)
@@ -1737,6 +1856,9 @@ char *rg_gui_input_str(const char *title, const char *message, const char *defau
     }
 
     rg_input_wait_for_key(joystick, false, 1000);
+#if RG_INPUT_PS2_ENABLE || RG_INPUT_BT_GAMEPAD_ENABLE
+    rg_input_consume_hotkey(0xFFFF);
+#endif
 #if RG_INPUT_PS2_ENABLE
     {
         rg_kbd_event_t kev;
@@ -2397,6 +2519,148 @@ void rg_gui_wifi_menu(void)
 #endif
 }
 
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+static rg_gui_event_t bt_enable_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    rg_bt_status_t st;
+    rg_bt_gamepad_get_status(&st);
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
+    {
+        rg_bt_gamepad_set_enabled(!st.enabled);
+        rg_bt_gamepad_get_status(&st);
+        strcpy(option->value, st.enabled ? "On" : "Off");
+        return RG_DIALOG_UPDATE;
+    }
+    strcpy(option->value, st.enabled ? "On" : "Off");
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t bt_scan_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    rg_bt_status_t st;
+    rg_bt_gamepad_get_status(&st);
+    if (!st.enabled)
+    {
+        option->flags = RG_DIALOG_FLAG_DISABLED;
+        strcpy(option->value, "Off");
+        return RG_DIALOG_VOID;
+    }
+    option->flags = RG_DIALOG_FLAG_NORMAL;
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
+    {
+        rg_bt_gamepad_set_scanning(!st.scanning);
+        rg_bt_gamepad_get_status(&st);
+        strcpy(option->value, st.scanning ? "Scanning" : (st.connected_count >= RG_BT_MAX_SLOTS ? "Full (2/2)" : "Idle"));
+        return RG_DIALOG_UPDATE;
+    }
+    strcpy(option->value, st.scanning ? "Scanning" : (st.connected_count >= RG_BT_MAX_SLOTS ? "Full (2/2)" : "Idle"));
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t mp_mode_update_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    rg_mp_mode_t cur = rg_input_get_mp_mode();
+    rg_gui_event_t ret = RG_DIALOG_VOID;
+    if (event == RG_DIALOG_PREV)
+    {
+        rg_input_set_mp_mode((rg_mp_mode_t)((cur + RG_MP_MODE_COUNT - 1) % RG_MP_MODE_COUNT));
+        ret = RG_DIALOG_UPDATE;
+    }
+    else if (event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
+    {
+        rg_input_set_mp_mode((rg_mp_mode_t)((cur + 1) % RG_MP_MODE_COUNT));
+        ret = RG_DIALOG_UPDATE;
+    }
+    snprintf(option->value, 32, "%s", rg_input_get_mp_mode_name(rg_input_get_mp_mode()));
+    return ret;
+}
+
+static rg_gui_event_t bt_route_info_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    (void)event;
+    rg_input_format_mp_route(option->value, 32);
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t bt_slot_info_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    (void)event;
+    int idx = (int)option->arg;
+    rg_bt_status_t st;
+    rg_bt_gamepad_get_status(&st);
+
+    if (idx < 0 || idx >= RG_BT_MAX_SLOTS)
+    {
+        strcpy(option->value, "-");
+        return RG_DIALOG_VOID;
+    }
+
+    const rg_bt_slot_status_t *s = &st.slots[idx];
+    if (s->connected)
+    {
+        const char *id = s->controller_id[0] ? s->controller_id : "Connected";
+        snprintf(option->value, 32, "%.24s [%s]", id, s->using_sd_map ? "SD" : "Def");
+    }
+    else if (st.enabled && st.scanning)
+    {
+        strcpy(option->value, "Scanning...");
+    }
+    else
+    {
+        strcpy(option->value, "Empty");
+    }
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t bt_menu_open_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    (void)option;
+    if (event == RG_DIALOG_ENTER)
+    {
+        rg_gui_bt_gamepad_menu();
+        return RG_DIALOG_REDRAW;
+    }
+    return RG_DIALOG_VOID;
+}
+#endif
+
+void rg_gui_bt_gamepad_menu(void)
+{
+#if RG_INPUT_BT_GAMEPAD_ENABLE
+    while (true)
+    {
+        const rg_gui_option_t options[] = {
+            {1, "BT Gamepad",            "-",  RG_DIALOG_FLAG_NORMAL, &bt_enable_cb},
+            {2, "Pairing Scan",          "-",  RG_DIALOG_FLAG_NORMAL, &bt_scan_cb},
+            {5, "2P Control",            "-",  RG_DIALOG_FLAG_NORMAL, &mp_mode_update_cb},
+            {0, "Active Route",          "-",  RG_DIALOG_FLAG_SKIP,   &bt_route_info_cb},
+            {0, "P1 BT Slot",            "-",  RG_DIALOG_FLAG_SKIP,   &bt_slot_info_cb},
+            {1, "P2 BT Slot",            "-",  RG_DIALOG_FLAG_SKIP,   &bt_slot_info_cb},
+            RG_DIALOG_SEPARATOR,
+            {3, "Reload mappings.cfg",   NULL, RG_DIALOG_FLAG_NORMAL, NULL},
+            {4, "Forget Paired Devices", NULL, RG_DIALOG_FLAG_NORMAL, NULL},
+            RG_DIALOG_END,
+        };
+
+        int sel = (int)rg_gui_dialog("BT & 2P Gamepads", options, 0);
+        if (sel == 3)
+        {
+            bool ok = rg_bt_gamepad_reload_mappings();
+            rg_gui_alert("BT Mappings", ok ? "Reloaded /sd/Button_Config/mappings.cfg." : "mappings.cfg not found; using defaults.");
+            continue;
+        }
+        else if (sel == 4)
+        {
+            if (rg_gui_confirm("Forget all paired BT controllers?", 0, 0))
+                rg_bt_gamepad_forget_keys();
+            continue;
+        }
+        break;
+    }
+    rg_settings_commit();
+#endif
+}
+
 static rg_gui_event_t app_options_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
     if (event == RG_DIALOG_ENTER)
@@ -2428,6 +2692,10 @@ void rg_gui_options_menu(void)
         #endif
         #if RG_INPUT_PS2_ENABLE
         {0, _("Keyboard"),      "-", RG_DIALOG_FLAG_NORMAL, &kbd_layout_update_cb},
+        #endif
+        #if RG_INPUT_BT_GAMEPAD_ENABLE
+        {0, "2P Control",       "-", RG_DIALOG_FLAG_NORMAL, &mp_mode_update_cb},
+        {0, "BT & 2P Gamepads...", NULL, RG_DIALOG_FLAG_NORMAL, &bt_menu_open_cb},
         #endif
         RG_DIALOG_END,
     };

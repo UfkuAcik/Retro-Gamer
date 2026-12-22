@@ -56,6 +56,7 @@ typedef enum
     HIT_TAB_FAV,
     HIT_TAB_REC,
     HIT_WIFI_BAR,
+    HIT_BT_BAR,
     HIT_SETTINGS_BTN,
     HIT_SEARCH_BOX,
     HIT_SEARCH_CLEAR,
@@ -113,6 +114,9 @@ static struct
     int last_net_state;
     char last_ip[16];
     bool last_sd_ok;
+    uint8_t last_bt_count;
+    bool last_bt_scanning;
+    bool last_bt_enabled;
 
     // Double-click tracking
     int last_click_row;
@@ -631,6 +635,12 @@ static rg_gui_event_t set_tz_cb(rg_gui_option_t *option, rg_gui_event_t event)
     return RG_DIALOG_VOID;
 }
 
+static void open_bt_gamepad_menu(void)
+{
+    rg_gui_bt_gamepad_menu();
+    mark_dirty(true);
+}
+
 static void open_settings_modal(void)
 {
     const rg_gui_option_t options[] = {
@@ -644,6 +654,7 @@ static void open_settings_modal(void)
     #endif
         {7, "Startup App",        "-", RG_DIALOG_FLAG_NORMAL, &set_startup_cb},
         RG_DIALOG_SEPARATOR,
+        {14, "BT & 2P Gamepads...",          NULL, RG_DIALOG_FLAG_NORMAL, NULL},
         {10, "Wi-Fi Settings...",            NULL, RG_DIALOG_FLAG_NORMAL, NULL},
         {13, "Advanced System Options...",   NULL, RG_DIALOG_FLAG_NORMAL, NULL},
         {11, "Build CRC32 Cache",            NULL, RG_DIALOG_FLAG_NORMAL, NULL},
@@ -652,7 +663,11 @@ static void open_settings_modal(void)
     };
 
     int sel = (int)rg_gui_dialog("Retro-Gamer Settings", options, 0);
-    if (sel == 10)
+    if (sel == 14)
+    {
+        open_bt_gamepad_menu();
+    }
+    else if (sel == 10)
     {
         rg_gui_wifi_menu();
     }
@@ -757,6 +772,7 @@ static void launch_item(dash_item_t *it, bool resume_mode)
         }
     }
 
+    rg_bt_gamepad_save_session_slots();
     rg_vga_set_cursor(false, 0, 0);
     free_selected_media();
     application_launch(it->file, slot);
@@ -881,14 +897,14 @@ static void draw_topbar(rg_ui_canvas_t *c, const rg_ui_theme_t *t)
         rg_ui_draw_text(c, tabs[i].x, 6, tabs[i].w, tabs[i].txt, fg, RG_UI_ALIGN_CENTER);
     }
 
-    // Wi-Fi & IP pill (x=167..243)
+    // Wi-Fi & IP pill (x=166..229)
     rg_network_t net = rg_network_get_info();
     bool wifi_hov = (s_dash.hover_id == HIT_WIFI_BAR);
     if (wifi_hov)
-        rg_ui_fill_pill(c, 167, 3, 76, 13, t->bg_hover, t->border_dim, true);
+        rg_ui_fill_pill(c, 166, 3, 63, 13, t->bg_hover, t->border_dim, true);
     uint16_t wcol = (net.state == RG_NETWORK_CONNECTED) ? t->ok :
                     (net.state == RG_NETWORK_CONNECTING ? t->warn : t->text_muted);
-    rg_ui_draw_icon8(c, 169, 6, 8, 8, ICON_UI_WIFI, wcol);
+    rg_ui_draw_icon8(c, 167, 6, 8, 8, ICON_UI_WIFI, wcol);
 
     char net_txt[24];
     if (net.state == RG_NETWORK_CONNECTED)
@@ -897,25 +913,38 @@ static void draw_topbar(rg_ui_canvas_t *c, const rg_ui_theme_t *t)
         strcpy(net_txt, "Conn...");
     else
         strcpy(net_txt, "WiFi:Off");
-    rg_ui_draw_text_micro(c, 179, 7, 62, net_txt, wcol, RG_UI_ALIGN_LEFT);
+    rg_ui_draw_text_micro(c, 176, 7, 52, net_txt, wcol, RG_UI_ALIGN_LEFT);
 
-    // SD Card badge (x=245..261)
+    // Bluetooth Gamepad pill (x=231..246)
+    rg_bt_status_t bt;
+    rg_bt_gamepad_get_status(&bt);
+    bool bt_hov = (s_dash.hover_id == HIT_BT_BAR);
+    uint16_t btcol = bt.connected_count ? t->ok : (bt.scanning ? t->warn : t->text_muted);
+    uint16_t btbrd = bt.connected_count ? t->ok : (bt.scanning ? t->warn : t->border_dim);
+    char bt_lbl[6];
+    if (bt.connected_count >= 2)      strcpy(bt_lbl, "BT2");
+    else if (bt.connected_count == 1) strcpy(bt_lbl, "BT1");
+    else                              strcpy(bt_lbl, "BT");
+    rg_ui_fill_pill(c, 231, 4, 15, 11, bt_hov ? t->accent : t->bg_card, btbrd, !bt_hov);
+    rg_ui_draw_text_micro(c, 231, 7, 15, bt_lbl, bt_hov ? t->accent_fg : btcol, RG_UI_ALIGN_CENTER);
+
+    // SD Card badge (x=248..263)
     bool sd_ok = rg_storage_ready();
-    rg_ui_fill_pill(c, 245, 4, 16, 11, t->bg_card, sd_ok ? t->ok : t->danger, true);
-    rg_ui_draw_text_micro(c, 245, 7, 16, "SD", sd_ok ? t->ok : t->danger, RG_UI_ALIGN_CENTER);
+    rg_ui_fill_pill(c, 248, 4, 15, 11, t->bg_card, sd_ok ? t->ok : t->danger, true);
+    rg_ui_draw_text_micro(c, 248, 7, 15, "SD", sd_ok ? t->ok : t->danger, RG_UI_ALIGN_CENTER);
 
-    // PSRAM free indicator (x=263..281)
+    // PSRAM free indicator (x=265..282)
     rg_stats_t stats = rg_system_get_stats();
     char mem_txt[12];
     snprintf(mem_txt, sizeof(mem_txt), "%.1fM", stats.freeMemoryExt / (1024.0f * 1024.0f));
-    rg_ui_draw_text_micro(c, 263, 7, 19, mem_txt, t->text_sec, RG_UI_ALIGN_CENTER);
+    rg_ui_draw_text_micro(c, 265, 7, 17, mem_txt, t->text_sec, RG_UI_ALIGN_CENTER);
 
-    // Live NTP Clock (x=283..305)
+    // Live NTP Clock (x=284..305)
     time_t now = time(NULL);
     struct tm *tm_info = localtime(&now);
     char clk[16];
     snprintf(clk, sizeof(clk), "%02d:%02d", tm_info->tm_hour, tm_info->tm_min);
-    rg_ui_draw_text_micro(c, 283, 7, 22, clk, t->text_pri, RG_UI_ALIGN_RIGHT);
+    rg_ui_draw_text_micro(c, 284, 7, 21, clk, t->text_pri, RG_UI_ALIGN_RIGHT);
 
     // Settings gear button (x=307..318)
     bool gear_hov = (s_dash.hover_id == HIT_SETTINGS_BTN);
@@ -1254,8 +1283,8 @@ static void draw_bottom_bar(rg_ui_canvas_t *c, const rg_ui_theme_t *t)
     rg_ui_fill_rect(c, 0, 224, 320, 16, t->bg_bar);
 
     const char *hint = (s_dash.search_len > 0)
-        ? "Search Mode | ESC: Clear | Bksp: Del | Ent: Play | F5: Fav"
-        : "Ent: Play | Type: Search | F4: Theme | F5: Fav | F2: Opts | RClk: Menu";
+        ? "Search | ESC/HOME: Clear | Bksp: Del | Ent/A: Play | F5/Y: Fav"
+        : "Ent/A:Play | F2/L2:Opts | F4/RL:Theme | F7/RD:BT | F8/RR:WiFi";
     rg_ui_draw_text_micro(c, 4, 229, 312, hint, t->text_sec, RG_UI_ALIGN_CENTER);
 }
 
@@ -1320,11 +1349,12 @@ static void scan_all_systems_splash(void)
 
 static int hit_test(int mx, int my)
 {
-    if (pt_in(mx, my, 70, 3, 24, 13))   return HIT_TAB_ALL;
-    if (pt_in(mx, my, 96, 3, 26, 13))   return HIT_TAB_FAV;
-    if (pt_in(mx, my, 124, 3, 41, 13))  return HIT_TAB_REC;
-    if (pt_in(mx, my, 167, 3, 76, 13))  return HIT_WIFI_BAR;
-    if (pt_in(mx, my, 307, 3, 11, 13))  return HIT_SETTINGS_BTN;
+    if (pt_in(mx, my, 70, 0, 24, 19))   return HIT_TAB_ALL;
+    if (pt_in(mx, my, 96, 0, 26, 19))   return HIT_TAB_FAV;
+    if (pt_in(mx, my, 124, 0, 41, 19))  return HIT_TAB_REC;
+    if (pt_in(mx, my, 166, 0, 64, 19))  return HIT_WIFI_BAR;
+    if (pt_in(mx, my, 230, 0, 17, 19))  return HIT_BT_BAR;
+    if (pt_in(mx, my, 306, 0, 14, 19))  return HIT_SETTINGS_BTN;
 
     if (s_dash.search_len > 0 && pt_in(mx, my, 193, 25, 10, 11))
         return HIT_SEARCH_CLEAR;
@@ -1438,12 +1468,20 @@ static void move_list_cursor(int delta)
     }
 }
 
+static uint32_t s_bt_prev = 0;
+static bool s_bt_r2_prev = false;
+static int64_t s_bt_repeat_due_us = 0;
+
 static void sync_after_modal(rg_mouse_t *m, uint8_t *prev_btn)
 {
     rg_kbd_event_t kev;
     while (rg_input_pop_key_event(&kev)) {}
+    rg_input_consume_hotkey(0xFFFF);
     rg_input_get_mouse(m, true);
     *prev_btn = m->buttons;
+    s_bt_prev = rg_input_get_bt_gamepad();
+    s_bt_r2_prev = (rg_input_get_hotkeys() & RG_HOTKEY_TURBO) != 0;
+    s_bt_repeat_due_us = rg_system_timer() + 350000;
     rg_vga_set_cursor(true, m->x, m->y);
 }
 
@@ -1488,6 +1526,8 @@ void dashboard_run(void)
         rg_kbd_event_t kev;
         while (rg_input_pop_key_event(&kev)) {}
     }
+    s_bt_prev = rg_input_get_bt_gamepad();
+    s_bt_repeat_due_us = 0;
 
     while (true)
     {
@@ -1512,6 +1552,19 @@ void dashboard_run(void)
         }
 
         int64_t now = rg_system_timer();
+        rg_bt_status_t bt_chk;
+        rg_bt_gamepad_get_status(&bt_chk);
+        bool bt_changed = (bt_chk.connected_count != s_dash.last_bt_count ||
+                           bt_chk.scanning        != s_dash.last_bt_scanning ||
+                           bt_chk.enabled         != s_dash.last_bt_enabled);
+        if (bt_changed)
+        {
+            s_dash.last_bt_count    = bt_chk.connected_count;
+            s_dash.last_bt_scanning = bt_chk.scanning;
+            s_dash.last_bt_enabled  = bt_chk.enabled;
+            mark_dirty(true);
+        }
+
         if (now - s_dash.last_clock_refresh_us >= 1000000)
         {
             s_dash.last_clock_refresh_us = now;
@@ -1520,6 +1573,11 @@ void dashboard_run(void)
             int cur_min = tm_now ? (tm_now->tm_hour * 60 + tm_now->tm_min) : -1;
             rg_network_t net = rg_network_get_info();
             bool sd_ok = rg_storage_ready();
+
+        #ifdef RG_ENABLE_NETWORKING
+            if (s_dash.webui_enabled && net.state == RG_NETWORK_CONNECTED)
+                webui_start();
+        #endif
 
             if (cur_min != s_dash.last_tm_min || (int)net.state != s_dash.last_net_state ||
                 strcmp(net.ip_addr, s_dash.last_ip) != 0 || sd_ok != s_dash.last_sd_ok)
@@ -1534,6 +1592,203 @@ void dashboard_run(void)
 
         rg_input_read_gamepad();
 
+        // Handle Bluetooth Gamepad Navigation (strictly decoupled from PS/2 letter search)
+        {
+            uint32_t bt_now = rg_input_get_bt_gamepad();
+            uint32_t bt_edge = bt_now & ~s_bt_prev;
+            uint32_t bt_act = bt_edge;
+            s_bt_prev = bt_now;
+
+            const uint32_t nav_mask = RG_KEY_UP | RG_KEY_DOWN | RG_KEY_LEFT | RG_KEY_RIGHT | RG_KEY_L | RG_KEY_R;
+            if (bt_edge & nav_mask)
+                s_bt_repeat_due_us = now + 350000;
+            else if ((bt_now & nav_mask) && now >= s_bt_repeat_due_us)
+            {
+                bt_act |= (bt_now & nav_mask);
+                s_bt_repeat_due_us = now + 100000;
+            }
+
+            if (bt_edge & RG_KEY_OPTION) // L2 -> Settings (same as F2)
+            {
+                open_settings_modal();
+                sync_after_modal(&mouse, &prev_btn);
+            }
+            else if (bt_edge & RG_KEY_MENU) // HOME -> Back / Clear Search (same as ESC)
+            {
+                if (s_dash.search_len > 0)
+                {
+                    s_dash.search[0] = '\0';
+                    s_dash.search_len = 0;
+                    rebuild_filtered_list(NULL);
+                    mark_dirty(true);
+                }
+                else if (s_dash.navpath)
+                {
+                    s_dash.navpath = rg_unique_string(rg_dirname(s_dash.navpath));
+                    rebuild_filtered_list(NULL);
+                    mark_dirty(true);
+                }
+            }
+            else if (bt_act & RG_KEY_UP)
+            {
+                if (s_dash.focus_sidebar)
+                    select_system(s_dash.sys_index - 1);
+                else
+                    move_list_cursor(-1);
+            }
+            else if (bt_act & RG_KEY_DOWN)
+            {
+                if (s_dash.focus_sidebar)
+                    select_system(s_dash.sys_index + 1);
+                else
+                    move_list_cursor(1);
+            }
+            else if (bt_act & RG_KEY_LEFT)
+            {
+                if (!s_dash.focus_sidebar)
+                {
+                    s_dash.focus_sidebar = true;
+                    mark_dirty(true);
+                }
+                else
+                    select_mode((view_mode_t)((s_dash.mode + VIEW_MODE_COUNT - 1) % VIEW_MODE_COUNT));
+            }
+            else if (bt_act & RG_KEY_RIGHT)
+            {
+                if (s_dash.focus_sidebar)
+                {
+                    s_dash.focus_sidebar = false;
+                    mark_dirty(true);
+                }
+                else
+                    move_list_cursor(LIST_VISIBLE_ROWS);
+            }
+            else if (bt_act & RG_KEY_L)
+            {
+                if (s_dash.focus_sidebar)
+                    select_mode((view_mode_t)((s_dash.mode + VIEW_MODE_COUNT - 1) % VIEW_MODE_COUNT));
+                else
+                    select_system(s_dash.sys_index - 1);
+            }
+            else if (bt_act & RG_KEY_R)
+            {
+                if (s_dash.focus_sidebar)
+                    select_mode((view_mode_t)((s_dash.mode + 1) % VIEW_MODE_COUNT));
+                else
+                    select_system(s_dash.sys_index + 1);
+            }
+            else if (bt_edge & (RG_KEY_A | RG_KEY_START))
+            {
+                if (s_dash.focus_sidebar)
+                {
+                    s_dash.focus_sidebar = false;
+                    mark_dirty(true);
+                }
+                else if (s_dash.list_sel < s_dash.items_count)
+                {
+                    load_selected_media();
+                    launch_item(&s_dash.items[s_dash.list_sel], s_dash.sel_saves > 0);
+                    sync_after_modal(&mouse, &prev_btn);
+                }
+            }
+            else if (bt_edge & RG_KEY_B)
+            {
+                if (s_dash.search_len > 0)
+                {
+                    s_dash.search[0] = '\0';
+                    s_dash.search_len = 0;
+                    rebuild_filtered_list(NULL);
+                    mark_dirty(true);
+                }
+                else if (s_dash.navpath)
+                {
+                    s_dash.navpath = rg_unique_string(rg_dirname(s_dash.navpath));
+                    rebuild_filtered_list(NULL);
+                    mark_dirty(true);
+                }
+                else if (!s_dash.focus_sidebar)
+                {
+                    s_dash.focus_sidebar = true;
+                    mark_dirty(true);
+                }
+            }
+            else if (bt_edge & RG_KEY_Y)
+            {
+                if (s_dash.list_sel < s_dash.items_count)
+                    toggle_selected_favorite(&s_dash.items[s_dash.list_sel]);
+            }
+            else if (bt_edge & RG_KEY_SELECT) // SEL -> Cycle Top Tab (same as F3)
+            {
+                select_mode((view_mode_t)((s_dash.mode + 1) % VIEW_MODE_COUNT));
+            }
+            else if (bt_edge & RG_KEY_X) // X -> Context Menu (same as F6 / RClk)
+            {
+                if (s_dash.list_sel < s_dash.items_count)
+                {
+                    open_context_menu(&s_dash.items[s_dash.list_sel]);
+                    sync_after_modal(&mouse, &prev_btn);
+                }
+            }
+        }
+
+        // Unified Launcher Hotkeys (same keys & virtual gamepad buttons open the exact same menus)
+        {
+            bool r2_now = (rg_input_get_hotkeys() & RG_HOTKEY_TURBO) != 0;
+            if (r2_now && !s_bt_r2_prev) // R2 -> Toggle Sidebar <-> List (same as Tab)
+            {
+                s_dash.focus_sidebar = !s_dash.focus_sidebar;
+                mark_dirty(true);
+            }
+            s_bt_r2_prev = r2_now;
+
+            if (rg_input_consume_hotkey(RG_HOTKEY_ABOUT)) // F1 / Right-Stick Up
+            {
+                rg_gui_about_menu();
+                sync_after_modal(&mouse, &prev_btn);
+                mark_dirty(true);
+            }
+            else if (rg_input_consume_hotkey(RG_HOTKEY_BT_MENU)) // F7 / Right-Stick Down
+            {
+                open_bt_gamepad_menu();
+                sync_after_modal(&mouse, &prev_btn);
+            }
+            else if (rg_input_consume_hotkey(RG_HOTKEY_WIFI_MENU)) // F8 / Right-Stick Right
+            {
+                rg_gui_wifi_menu();
+                sync_after_modal(&mouse, &prev_btn);
+                mark_dirty(true);
+            }
+            else if (rg_input_consume_hotkey(RG_HOTKEY_THEME)) // F4 / Right-Stick Left
+            {
+                rg_ui_set_theme_id(rg_ui_get_theme_id() + 1);
+                rg_settings_commit();
+                mark_dirty(true);
+            }
+            else if (rg_input_consume_hotkey(RG_HOTKEY_SEARCH)) // Gamepad L3 -> Virtual Keyboard Search
+            {
+                char *q = rg_gui_input_str("Search Games", "Filter by title:", s_dash.search);
+                if (q)
+                {
+                    snprintf(s_dash.search, sizeof(s_dash.search), "%s", q);
+                    s_dash.search_len = (int)strlen(s_dash.search);
+                    s_dash.focus_sidebar = false;
+                    s_dash.list_sel = 0;
+                    rebuild_filtered_list(NULL);
+                    free(q);
+                }
+                sync_after_modal(&mouse, &prev_btn);
+                mark_dirty(true);
+            }
+            else if (rg_input_consume_hotkey(RG_HOTKEY_ART_SWAP)) // Gamepad R3 -> Swap Cover / Save Art
+            {
+                if (s_dash.cover_img && s_dash.save_img)
+                {
+                    s_dash.preview_swap = !s_dash.preview_swap;
+                    mark_dirty(true);
+                }
+            }
+        }
+
         // Handle PS/2 Keyboard Events (zero conflict between typing and game controls)
         rg_kbd_event_t ev;
         while (rg_input_pop_key_event(&ev))
@@ -1543,13 +1798,7 @@ void dashboard_run(void)
 
             bool ctrl_alt = (ev.modifiers & (RG_KBD_MOD_CTRL | RG_KBD_MOD_ALT)) != 0;
 
-            if (ev.scancode == 0x0005) // F1 -> About
-            {
-                rg_gui_about_menu();
-                sync_after_modal(&mouse, &prev_btn);
-                mark_dirty(true);
-            }
-            else if (ev.scancode == 0x0006) // F2 -> Settings
+            if (ev.scancode == 0x0006) // F2 -> Settings
             {
                 open_settings_modal();
                 sync_after_modal(&mouse, &prev_btn);
@@ -1557,12 +1806,6 @@ void dashboard_run(void)
             else if (ev.scancode == 0x0004) // F3 -> Switch Top Tab
             {
                 select_mode((view_mode_t)((s_dash.mode + 1) % VIEW_MODE_COUNT));
-            }
-            else if (ev.scancode == 0x000C) // F4 -> Quick Cycle Theme
-            {
-                rg_ui_set_theme_id(rg_ui_get_theme_id() + 1);
-                rg_settings_commit();
-                mark_dirty(true);
             }
             else if (ev.scancode == 0x0003) // F5 -> Toggle Favorite
             {
@@ -1650,7 +1893,7 @@ void dashboard_run(void)
                     (void)it;
                 }
             }
-            else if (ev.scancode == 0x0076) // ESC
+            else if (ev.scancode == 0x0076) // ESC -> Clear Search or Parent Dir (never opens F2 Settings)
             {
                 if (s_dash.search_len > 0)
                 {
@@ -1664,11 +1907,6 @@ void dashboard_run(void)
                     s_dash.navpath = rg_unique_string(rg_dirname(s_dash.navpath));
                     rebuild_filtered_list(NULL);
                     mark_dirty(true);
-                }
-                else
-                {
-                    open_settings_modal();
-                    sync_after_modal(&mouse, &prev_btn);
                 }
             }
             else if (ev.scancode == 0x0066) // Backspace
@@ -1728,7 +1966,7 @@ void dashboard_run(void)
                     move_list_cursor(wstep);
             }
 
-            uint8_t pressed_btn = mouse.buttons & ~prev_btn;
+            uint8_t pressed_btn = (mouse.buttons & ~prev_btn) | mouse.clicked;
             prev_btn = mouse.buttons;
 
             if (pressed_btn & RG_MOUSE_BTN_RIGHT)
@@ -1775,6 +2013,12 @@ void dashboard_run(void)
                 else if (h == HIT_WIFI_BAR)
                 {
                     rg_gui_wifi_menu();
+                    sync_after_modal(&mouse, &prev_btn);
+                    mark_dirty(true);
+                }
+                else if (h == HIT_BT_BAR)
+                {
+                    open_bt_gamepad_menu();
                     sync_after_modal(&mouse, &prev_btn);
                     mark_dirty(true);
                 }

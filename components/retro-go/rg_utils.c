@@ -431,6 +431,14 @@ void *rg_alloc(size_t size, uint32_t caps)
     esp_caps |= (caps & MEM_EXEC ? MALLOC_CAP_EXEC : 0);
     esp_caps |= (caps & MEM_32BIT ? MALLOC_CAP_32BIT : MALLOC_CAP_8BIT);
 
+#ifdef RG_TARGET_OLIMEX_FABGL
+    if ((caps & MEM_FAST) && !(caps & (MEM_DMA | MEM_EXEC)) && size >= 16384)
+    {
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < size + 24576)
+            esp_caps = (esp_caps & ~MALLOC_CAP_INTERNAL) | MALLOC_CAP_SPIRAM;
+    }
+#endif
+
     if (!(ptr = heap_caps_calloc(1, size, esp_caps)))
     {
         available = heap_caps_get_largest_free_block(esp_caps);

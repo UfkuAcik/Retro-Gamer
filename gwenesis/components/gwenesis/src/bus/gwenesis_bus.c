@@ -58,10 +58,18 @@ void bus_log(const char *subs, const char *fmt, ...) {
 #endif
 
 // Setup M68k memories ROM & RAM
+#ifdef RETRO_GO
+#include <rg_system.h>
+#endif
+
 #if GNW_TARGET_MARIO != 0 | GNW_TARGET_ZELDA != 0
 
 #include "rom_manager.h"
 unsigned char *M68K_RAM=(void *)(uint32_t)(0); // 68K RAM 
+#elif defined(RETRO_GO)
+
+unsigned char *GWENESIS_ROM_DATA; // 68K Main Program (uncompressed)
+unsigned char *M68K_RAM = NULL;   // 68K RAM (allocated when running Genesis)
 #else
 
 unsigned char *ROM_DATA; // 68K Main Program (uncompressed)
@@ -70,7 +78,11 @@ unsigned char M68K_RAM[MAX_RAM_SIZE];    // 68K RAM
 
 
 // Setup Z80 Memory
+#ifdef RETRO_GO
+unsigned char *ZRAM = NULL; // Z80 RAM (allocated when running Genesis)
+#else
 unsigned char ZRAM[MAX_Z80_RAM_SIZE]; // Z80 RAM
+#endif
 unsigned char TMSS[0x4];
 extern unsigned short gwenesis_vdp_status;
 
@@ -105,6 +117,12 @@ void load_cartridge()
 
 void load_cartridge(unsigned char *buffer, size_t size)
 {
+#ifdef RETRO_GO
+    if (!M68K_RAM)
+        M68K_RAM = rg_alloc(MAX_RAM_SIZE, MEM_FAST);
+    if (!ZRAM)
+        ZRAM = rg_alloc(MAX_Z80_RAM_SIZE, MEM_FAST);
+#endif
     // Clear all volatile memory
     memset(M68K_RAM, 0, MAX_RAM_SIZE);
     memset(ZRAM, 0, MAX_Z80_RAM_SIZE);
@@ -115,25 +133,30 @@ void load_cartridge(unsigned char *buffer, size_t size)
 
     // Copy file contents to CPU ROM memory
     #ifdef RETRO_GO
-    ROM_DATA = buffer;
+    GWENESIS_ROM_DATA = buffer;
     #else
     ROM_DATA = realloc(ROM_DATA, (size & ~0xFFFF) + 0x10000); // 64KB align just in case
     memcpy(ROM_DATA, buffer, size);
     #endif
 
     // https://github.com/franckverrot/EmulationResources/blob/master/consoles/megadrive/genesis_rom.txt
-    if (ROM_DATA[1] == 0x03 && ROM_DATA[8] == 0xAA && ROM_DATA[9] == 0xBB)
+#ifdef RETRO_GO
+    #define _ROM_PTR GWENESIS_ROM_DATA
+#else
+    #define _ROM_PTR ROM_DATA
+#endif
+    if (_ROM_PTR[1] == 0x03 && _ROM_PTR[8] == 0xAA && _ROM_PTR[9] == 0xBB)
     {
       printf("--SMD de-interleave mode--\n");
-      memmove(ROM_DATA, ROM_DATA + 512, size - 512);
+      memmove(_ROM_PTR, _ROM_PTR + 512, size - 512);
       uint8 *temp = malloc(0x4000);
       for (size_t i = 0; i < size; i += 0x4000)
       {
-        memcpy(temp, ROM_DATA + i, 0x4000);
+        memcpy(temp, _ROM_PTR + i, 0x4000);
         for (size_t j = 0; j < 0x2000; ++j)
         {
-          ROM_DATA[i + (j * 2) + 0] = temp[0x2000 + j];
-          ROM_DATA[i + (j * 2) + 1] = temp[0x0000 + j];
+          _ROM_PTR[i + (j * 2) + 0] = temp[0x2000 + j];
+          _ROM_PTR[i + (j * 2) + 1] = temp[0x0000 + j];
         }
       }
       free(temp);
@@ -143,11 +166,12 @@ void load_cartridge(unsigned char *buffer, size_t size)
     bus_log(__FUNCTION__,"--ROM swap mode--");
     for (int i=0; i < size;i+=2 )
     {   
-        char z = ROM_DATA[i];
-        ROM_DATA[i]=ROM_DATA[i+1];
-        ROM_DATA[i+1]=z;
+        char z = _ROM_PTR[i];
+        _ROM_PTR[i]=_ROM_PTR[i+1];
+        _ROM_PTR[i+1]=z;
     }
     #endif
+    #undef _ROM_PTR
 
 
     set_region();

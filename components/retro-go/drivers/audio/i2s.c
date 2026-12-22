@@ -23,7 +23,11 @@
 // We can safely assume that no application will submit more than 640 audio frames per call to
 // driver_submit (32000/50). Using a single large buffer risks blocking the call needlessly because
 // some apps submit more than once per cycle or there could be occasional jitter (early submission).
+#ifdef RG_TARGET_OLIMEX_FABGL
+#define DMA_BUFFER_COUNT 8
+#else
 #define DMA_BUFFER_COUNT 4
+#endif
 #define DMA_BUFFER_LEN 180
 
 static struct {
@@ -76,7 +80,7 @@ static bool driver_init(int device, int sample_rate)
         if (ret == ESP_OK)
             ret = i2s_set_dac_mode(RG_AUDIO_USE_INT_DAC);
         if (ret == ESP_OK)
-            state_dac_silence(DMA_BUFFER_LEN * 2);
+            state_dac_silence(DMA_BUFFER_LEN * DMA_BUFFER_COUNT);
         if (ret != ESP_OK)
             state.last_error = esp_err_to_name(ret);
     #else

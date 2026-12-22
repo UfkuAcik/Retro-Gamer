@@ -188,6 +188,22 @@ static void options_handler(rg_gui_option_t *dest)
     *dest++ = (rg_gui_option_t)RG_DIALOG_END;
 }
 
+static inline int nes_map_buttons(uint32_t joystick)
+{
+    int buttons = 0;
+
+    if (joystick & RG_KEY_START)  buttons |= NES_PAD_START;
+    if (joystick & RG_KEY_SELECT) buttons |= NES_PAD_SELECT;
+    if (joystick & RG_KEY_UP)     buttons |= NES_PAD_UP;
+    if (joystick & RG_KEY_RIGHT)  buttons |= NES_PAD_RIGHT;
+    if (joystick & RG_KEY_DOWN)   buttons |= NES_PAD_DOWN;
+    if (joystick & RG_KEY_LEFT)   buttons |= NES_PAD_LEFT;
+    if (joystick & RG_KEY_A)      buttons |= NES_PAD_A;
+    if (joystick & RG_KEY_B)      buttons |= NES_PAD_B;
+
+    return buttons;
+}
+
 void nes_main(void)
 {
     const rg_handlers_t handlers = {
@@ -205,13 +221,13 @@ void nes_main(void)
     autocrop = rg_settings_get_number(NS_APP, SETTING_AUTOCROP, 0);
     palette = rg_settings_get_number(NS_APP, SETTING_PALETTE, NES_PALETTE_PVM);
 
-    updates[0] = rg_surface_create(NES_SCREEN_PITCH, NES_SCREEN_HEIGHT, RG_PIXEL_PAL565_BE, MEM_FAST);
-    updates[1] = rg_surface_create(NES_SCREEN_PITCH, NES_SCREEN_HEIGHT, RG_PIXEL_PAL565_BE, MEM_FAST);
-    currentUpdate = updates[0];
-
     nes = nes_init(SYS_DETECT, app->sampleRate, true, RG_BASE_PATH_BIOS "/fds_bios.bin");
     if (!nes)
         RG_PANIC("Init failed.");
+
+    updates[0] = rg_surface_create(NES_SCREEN_PITCH, NES_SCREEN_HEIGHT, RG_PIXEL_PAL565_BE, MEM_FAST);
+    updates[1] = rg_surface_create(NES_SCREEN_PITCH, NES_SCREEN_HEIGHT, RG_PIXEL_PAL565_BE, MEM_FAST);
+    currentUpdate = updates[0];
 
     int ret = -1;
 
@@ -264,11 +280,11 @@ void nes_main(void)
 
     while (true)
     {
-        uint32_t joystick = rg_input_read_gamepad();
+        uint32_t sys = rg_input_read_gamepad();
 
-        if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
+        if (sys & (RG_KEY_MENU|RG_KEY_OPTION))
         {
-            if (joystick & RG_KEY_MENU)
+            if (sys & RG_KEY_MENU)
                 rg_gui_game_menu();
             else
                 rg_gui_options_menu();
@@ -276,16 +292,8 @@ void nes_main(void)
 
         int64_t startTime = rg_system_timer();
         bool drawFrame = !skipFrames && !nsfPlayer;
-        int buttons = 0;
-
-        if (joystick & RG_KEY_START)  buttons |= NES_PAD_START;
-        if (joystick & RG_KEY_SELECT) buttons |= NES_PAD_SELECT;
-        if (joystick & RG_KEY_UP)     buttons |= NES_PAD_UP;
-        if (joystick & RG_KEY_RIGHT)  buttons |= NES_PAD_RIGHT;
-        if (joystick & RG_KEY_DOWN)   buttons |= NES_PAD_DOWN;
-        if (joystick & RG_KEY_LEFT)   buttons |= NES_PAD_LEFT;
-        if (joystick & RG_KEY_A)      buttons |= NES_PAD_A;
-        if (joystick & RG_KEY_B)      buttons |= NES_PAD_B;
+        int buttons_p1 = nes_map_buttons(rg_input_read_gamepad_player(0));
+        int buttons_p2 = nes_map_buttons(rg_input_read_gamepad_player(1));
 
         if (drawFrame)
         {
@@ -293,7 +301,8 @@ void nes_main(void)
             nes_setvidbuf(currentUpdate->data);
         }
 
-        input_update(0, buttons);
+        input_update(0, buttons_p1);
+        input_update(1, buttons_p2);
         nes_emulate(drawFrame);
 
         // Tick before submitting audio/syncing

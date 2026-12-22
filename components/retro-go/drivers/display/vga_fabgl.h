@@ -1,6 +1,7 @@
 #include <string.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <esp_attr.h>
 #include <esp_heap_caps.h>
 #include <esp_private/periph_ctrl.h>
 #include <esp_rom_gpio.h>

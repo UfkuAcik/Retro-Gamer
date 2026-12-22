@@ -217,6 +217,8 @@ void webui_start(void)
 {
     if (server) // Already started
         return;
+    if (rg_network_get_info().state != RG_NETWORK_CONNECTED)
+        return;
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.uri_match_fn = httpd_uri_match_wildcard;

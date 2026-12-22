@@ -705,6 +705,7 @@ static void D_DoomMainSetup(void)
   setbuf(stdout,NULL);
 
 	states = memcpy(malloc(sizeof(rostates)), rostates, sizeof(rostates));
+	mobjinfo = memcpy(malloc(sizeof(romobjinfo)), romobjinfo, sizeof(romobjinfo));
   modifiedgame = false;
   numwadfiles = 0;
 

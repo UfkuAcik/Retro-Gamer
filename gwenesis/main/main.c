@@ -197,7 +197,11 @@ static void options_handler(rg_gui_option_t *dest)
     *dest++ = (rg_gui_option_t)RG_DIALOG_END;
 }
 
+#ifdef RG_UNIFIED_APP
+void gwenesis_app_main(void)
+#else
 void app_main(void)
+#endif
 {
     const rg_handlers_t handlers = {
         .loadState = &load_state_handler,
@@ -208,7 +212,11 @@ void app_main(void)
         .options = &options_handler,
     };
 
+#ifdef RG_UNIFIED_APP
+    app = rg_system_reinit(AUDIO_SAMPLE_RATE / 2, &handlers, NULL);
+#else
     app = rg_system_init(AUDIO_SAMPLE_RATE / 2, &handlers, NULL);
+#endif
 
     yfm_enabled = rg_settings_get_number(NS_APP, SETTING_YFM_EMULATION, 1);
     sn76489_enabled = rg_settings_get_number(NS_APP, SETTING_SN76489_EMULATION, 0);
@@ -265,33 +273,54 @@ void app_main(void)
     extern unsigned int screen_width, screen_height;
     extern int hint_pending;
 
-    uint32_t keymap[8] = {RG_KEY_UP, RG_KEY_DOWN, RG_KEY_LEFT, RG_KEY_RIGHT, RG_KEY_A, RG_KEY_B, RG_KEY_SELECT, RG_KEY_START};
-    uint32_t joystick = 0, joystick_old;
+    const uint32_t keymap[8] = {
+        RG_KEY_UP, RG_KEY_DOWN, RG_KEY_LEFT, RG_KEY_RIGHT,
+        RG_KEY_A, RG_KEY_B, RG_KEY_SELECT | RG_KEY_X | RG_KEY_Y, RG_KEY_START,
+    };
+    uint32_t p1 = 0, p1_old = 0;
+    uint32_t p2 = 0, p2_old = 0;
 
     int skipFrames = 0;
 
     RG_LOGI("emulation loop\n");
     while (true)
     {
-        joystick_old = joystick;
-        joystick = rg_input_read_gamepad();
+        uint32_t sys = rg_input_read_gamepad();
 
-        if (joystick & (RG_KEY_MENU | RG_KEY_OPTION))
+        if (sys & (RG_KEY_MENU | RG_KEY_OPTION))
         {
-            if (joystick & RG_KEY_MENU)
+            if (sys & RG_KEY_MENU)
                 rg_gui_game_menu();
             else
                 rg_gui_options_menu();
+            p1_old = ~0U;
+            p2_old = ~0U;
         }
-        else if (joystick != joystick_old)
+
+        p1 = rg_input_read_gamepad_player(0);
+        p2 = rg_input_read_gamepad_player(1);
+
+        if (p1 != p1_old)
         {
             for (int i = 0; i < 8; i++)
             {
-                if ((joystick & keymap[i]) == keymap[i])
+                if (p1 & keymap[i])
                     gwenesis_io_pad_press_button(0, i);
                 else
                     gwenesis_io_pad_release_button(0, i);
             }
+            p1_old = p1;
+        }
+        if (p2 != p2_old)
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                if (p2 & keymap[i])
+                    gwenesis_io_pad_press_button(1, i);
+                else
+                    gwenesis_io_pad_release_button(1, i);
+            }
+            p2_old = p2;
         }
 
         int64_t startTime = rg_system_timer();

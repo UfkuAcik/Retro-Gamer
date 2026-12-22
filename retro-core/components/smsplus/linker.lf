@@ -1,0 +1,4 @@
+[mapping:smsplus]
+archive: libsmsplus.a
+entries:
+    * (extram_bss)

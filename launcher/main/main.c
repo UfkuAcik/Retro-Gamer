@@ -411,7 +411,7 @@ static void try_migrate(void)
     }
 }
 
-void event_handler(int event, void *arg)
+static void event_handler(int event, void *arg)
 {
     if (event == RG_EVENT_REDRAW)
     {
@@ -449,7 +449,11 @@ static void about_handler(rg_gui_option_t *dest)
     *dest++ = (rg_gui_option_t)RG_DIALOG_END;
 }
 
+#ifdef RG_UNIFIED_APP
+void launcher_app_main(void)
+#else
 void app_main(void)
+#endif
 {
     const rg_handlers_t handlers = {
         .event = &event_handler,
@@ -457,7 +461,11 @@ void app_main(void)
         .about = &about_handler,
     };
 
+#ifdef RG_UNIFIED_APP
+    app = rg_system_reinit(32000, &handlers, NULL);
+#else
     app = rg_system_init(32000, &handlers, NULL);
+#endif
     app->configNs = "launcher";
     app->isLauncher = true;
 
