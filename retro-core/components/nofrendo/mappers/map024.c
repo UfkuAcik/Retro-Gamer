@@ -142,6 +142,12 @@ static void map_init(rom_t *cart)
 }
 
 
+static void map26_write(uint32 address, uint8 value)
+{
+    uint32 a = (address & ~3U) | ((address & 1U) << 1) | ((address & 2U) >> 1);
+    map_write(a, value);
+}
+
 mapintf_t map24_intf =
 {
     .number     = 24,
@@ -153,4 +159,17 @@ mapintf_t map24_intf =
     .set_state  = map_setstate,
     .mem_read   = {},
     .mem_write  = {{0x8000, 0xF002, map_write}},
+};
+
+mapintf_t map26_intf =
+{
+    .number     = 26,
+    .name       = "Konami VRC6b",
+    .init       = map_init,
+    .vblank     = NULL,
+    .hblank     = map_hblank,
+    .get_state  = map_getstate,
+    .set_state  = map_setstate,
+    .mem_read   = {},
+    .mem_write  = {{0x8000, 0xF003, map26_write}},
 };

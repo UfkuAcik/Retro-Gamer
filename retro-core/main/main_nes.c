@@ -26,7 +26,7 @@ static void event_handler(int event, void *arg)
     {
         if (nsfPlayer)
             rg_display_clear(C_BLACK);
-        else if (nes)
+        else if (nes && nes->blit_func)
             (nes->blit_func)(NULL);
     }
 }
@@ -247,7 +247,13 @@ void nes_main(void)
     if (ret == -1)
         RG_PANIC("ROM load failed.");
     else if (ret == -2)
-        RG_PANIC("Unsupported mapper.");
+    {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Unsupported NES Mapper #%d.\nReturning to Launcher.", mmc_last_unsupported_mapper());
+        rg_gui_alert("NES Mapper Error", msg);
+        rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+        return;
+    }
     else if (ret == -3)
         RG_PANIC("BIOS file required.");
     else if (ret < 0)

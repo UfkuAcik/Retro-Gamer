@@ -34,15 +34,15 @@ A high-performance **ESP-IDF** port of [ducalex/retro-go](https://github.com/duc
 
 ## Quick Install (Prebuilt Release)
 
-Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest) ships a single prebuilt 4 MB unified firmware binary (`retro-gamer_v2.0.1_olimex-fabgl.img`) containing the bootloader, partition table, Retro-Gamer VGA launcher, Bluepad32/BTstack Bluetooth gamepad stack, and all 12 retro systems, along with `SHA256SUMS.txt`. **No ESP-IDF installation is required.**
+Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest) ships a single prebuilt 4 MB unified firmware binary (`retro-gamer_v2.0.2_olimex-fabgl.img`) containing the bootloader, partition table, Retro-Gamer VGA launcher, Bluepad32/BTstack Bluetooth gamepad stack, and all 12 retro systems, along with `SHA256SUMS.txt`. **No ESP-IDF installation is required.**
 
 ### Option A — Flash from Your Browser (Easiest)
 
-1. Download `retro-gamer_v2.0.1_olimex-fabgl.img` from the [**Latest Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest).
+1. Download `retro-gamer_v2.0.2_olimex-fabgl.img` from the [**Latest Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest).
 2. Connect your **Olimex ESP32-SBC-FabGL** to your computer over **USB-C** (install the WCH CH340X USB-Serial driver if your OS does not assign a serial port automatically).
 3. Open [**Espressif ESP Tool Web**](https://espressif.github.io/esptool-js/) in **Google Chrome** or **Microsoft Edge**.
 4. Select baud rate **`460800`** (use `115200` if your USB cable drops packets), click **Connect**, and select the board's `COMx` / `/dev/ttyUSBx` serial port.
-5. Under **Program**, set Flash Address to **`0x0`**, pick the downloaded `retro-gamer_v2.0.1_olimex-fabgl.img`, and click **Program**.
+5. Under **Program**, set Flash Address to **`0x0`**, pick the downloaded `retro-gamer_v2.0.2_olimex-fabgl.img`, and click **Program**.
 6. Once flashing completes, press **RST** (or power-cycle), insert a **FAT32 MicroSD card** prepared as shown in [MicroSD Card Setup](#microsd-card-setup), and connect VGA monitor, PS/2 keyboard/mouse, and speakers/headphones.
 
 ### Option B — Flash via Command Line (`esptool`)
@@ -52,13 +52,13 @@ Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/late
 pip install esptool
 
 # Windows (replace COM5 with your CH340X serial port)
-esptool --chip esp32 --port COM5 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.1_olimex-fabgl.img
+esptool --chip esp32 --port COM5 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.2_olimex-fabgl.img
 
 # Linux / macOS
-esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.1_olimex-fabgl.img
+esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.2_olimex-fabgl.img
 ```
 
-> **Tip:** Optionally verify download integrity against `SHA256SUMS.txt` (`Get-FileHash retro-gamer_v2.0.1_olimex-fabgl.img -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS.txt` on Linux/macOS).
+> **Tip:** Optionally verify download integrity against `SHA256SUMS.txt` (`Get-FileHash retro-gamer_v2.0.2_olimex-fabgl.img -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS.txt` on Linux/macOS).
 
 ---
 
@@ -151,7 +151,7 @@ Every menu shortcut maps consistently across **PS/2 Keyboard** and the **Virtual
 
 | Menu / Action | PS/2 Keyboard | Virtual BT Gamepad |
 |---|---|---|
-| **In-Game OSD** *(in-game)* / **Clear Search or Back** *(Launcher)* | **`ESC`** | **`HOME`** *(center Xbox/PS button)* |
+| **In-Game OSD** *(in-game)* / **Clear Search or Back** *(Launcher)* | **`ESC`** | **`HOME`** *(center Xbox/PS button)* or **`SEL + STR`** simultaneously *(for controllers like GamePadPlus V3 in Android mode whose Home button does not emit a HID report)* |
 | **Settings / Core Options** (`2P Control`, `BT`, `Dither`, `Keyboard`, etc.) | **`F2`** | **`L2`** |
 | **About Retro-Gamer** | **`F1`** | **`A_RU`** *(Right Stick Up)* |
 | **Cycle UI Theme** | **`F4`** | **`A_RL`** *(Right Stick Left)* |

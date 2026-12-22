@@ -122,3 +122,18 @@ mapintf_t map16_intf =
         { 0x8000, 0x800D, map_write },
     },
 };
+
+mapintf_t map159_intf =
+{
+    .number     = 159,
+    .name       = "Bandai LZ93D50",
+    .init       = map_init,
+    .vblank     = NULL,
+    .hblank     = map_hblank,
+    .get_state  = map_getstate,
+    .set_state  = map_setstate,
+    .mem_read   = {},
+    .mem_write  = {
+        { 0x8000, 0xFFFF, map_write },
+    },
+};

@@ -26,6 +26,12 @@
 
 static mapper_t mapper;
 static rom_t *cart;
+static int last_unsupported_mapper = -1;
+
+int mmc_last_unsupported_mapper(void)
+{
+   return last_unsupported_mapper;
+}
 
 /* PRG-ROM/RAM bankswitching */
 void mmc_bankprg(unsigned size, unsigned address, int bank, uint8 *base)
@@ -175,5 +181,6 @@ mapper_t *mmc_init(rom_t *_cart)
    }
 
    MESSAGE_ERROR("MMC: Unsupported mapper %03d\n", mapper_number);
+   last_unsupported_mapper = mapper_number;
    return NULL;
 }

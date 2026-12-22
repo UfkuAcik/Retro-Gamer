@@ -39,11 +39,11 @@ static void map_write(uint32 address, uint8 value)
         switch (reg8000 & 0x07)
         {
         case 0: // Select 2 KB CHR bank at PPU $0000-$07FF
-            mmc_bankchr(2, 0x0000, value & 0x1F, CHR_ROM);
+            mmc_bankchr(2, 0x0000, (value & 0x3E) >> 1, CHR_ROM);
             break;
 
         case 1: // Select 2 KB CHR bank at PPU $0800-$0FFF
-            mmc_bankchr(2, 0x0000, value & 0x1F, CHR_ROM);
+            mmc_bankchr(2, 0x0800, (value & 0x3E) >> 1, CHR_ROM);
             break;
 
         case 2: // Select 1 KB CHR bank at PPU $1000-$13FF
