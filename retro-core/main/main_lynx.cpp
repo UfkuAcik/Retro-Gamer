@@ -255,8 +255,14 @@ extern "C" void lynx_main(void)
     	if (joystick & RG_KEY_RIGHT)  buttons |= dpad_mapped_right;
     	if (joystick & RG_KEY_A)      buttons |= BUTTON_A;
     	if (joystick & RG_KEY_B)      buttons |= BUTTON_B;
+#ifdef RG_TARGET_OLIMEX_FABGL
+    	if (joystick & RG_KEY_START)                          buttons |= BUTTON_PAUSE;
+    	if (joystick & (RG_KEY_SELECT | RG_KEY_X | RG_KEY_L)) buttons |= BUTTON_OPT1;
+    	if (joystick & (RG_KEY_Y | RG_KEY_R))                 buttons |= BUTTON_OPT2;
+#else
     	if (joystick & RG_KEY_START)  buttons |= BUTTON_OPT2; // BUTTON_PAUSE
     	if (joystick & RG_KEY_SELECT) buttons |= BUTTON_OPT1;
+#endif
 
         lynx->SetButtonData(buttons);
         lynx->UpdateFrame(drawFrame);

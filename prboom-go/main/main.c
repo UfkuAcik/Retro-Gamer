@@ -226,10 +226,15 @@ static const struct {int mask; int *key;} keymap[] = {
     {RG_KEY_B, &key_speed},
     {RG_KEY_B, &key_strafe},
     {RG_KEY_B, &key_backspace},
-#ifndef RG_TARGET_OLIMEX_FABGL
+#ifdef RG_TARGET_OLIMEX_FABGL
+    {RG_KEY_X, &key_map},
+    {RG_KEY_Y, &key_use},
+    {RG_KEY_L, &key_strafeleft},
+    {RG_KEY_R, &key_straferight},
+#else
     {RG_KEY_MENU, &key_escape},
-#endif
     {RG_KEY_OPTION, &key_map},
+#endif
     {RG_KEY_START, &key_use},
     {RG_KEY_SELECT, &key_weapontoggle},
 };
