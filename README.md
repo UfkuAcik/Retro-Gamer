@@ -269,6 +269,15 @@ idf.py -C bringup -p COM5 -b 460800 build flash monitor
 
 ---
 
+## Support / Donate
+
+If you enjoy this project and want to support my work, please consider donating to **LÖSEV (Foundation for Children with Leukemia)** instead of buying me a coffee:
+
+- [Donate to LÖSEV (English)](https://www.losev.org.tr/v6/en)
+- [Donate to LÖSEV (Direct Page — TR)](https://www.losev.org.tr/bagis)
+
+---
+
 ## Acknowledgements & License
 
 - Built on [ducalex/retro-go](https://github.com/ducalex/retro-go) and its emulator cores: **Nofrendo**, **GnuBoy**, **SMSPlus**, **HuExpress (`pce-go`)**, **Handy**, **Snes9x 2005**, **Gwenesis** (`bzhxx`), **PrBoom 2.5.0**, **lcd-game-emulator** (`bzhxx`), and **LodePNG**.
