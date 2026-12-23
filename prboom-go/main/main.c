@@ -825,6 +825,27 @@ void app_main()
     heap_caps_malloc_extmem_enable(0);
 #endif
 
+#ifdef RG_TARGET_OLIMEX_FABGL
+    rg_display_clear(C_BLACK);
+    rg_input_wait_for_key(RG_KEY_ALL, false, 500);
+    if (rg_gui_confirm("DOOM Recommended Settings",
+                       "Apply recommended DOOM settings?\n"
+                       "VGA Dithering: On\n"
+                       "Gamma Boost: 3/9\n"
+                       "CRT TV: Off", true))
+    {
+        rg_display_set_dithering(true);
+        if (rg_display_get_crt_mode() != RG_CRT_OFF)
+            rg_display_set_crt_mode(RG_CRT_OFF);
+        rg_settings_set_number(NS_APP, SETTING_GAMMA, 3);
+        usegamma = 3;
+        rg_settings_commit();
+    }
+    rg_display_sync(true);
+    rg_display_clear(C_BLACK);
+    rg_gui_draw_hourglass();
+#endif
+
     Z_Init();
     D_DoomMain();
 }

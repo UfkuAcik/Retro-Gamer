@@ -34,15 +34,15 @@ A high-performance **ESP-IDF** port of [ducalex/retro-go](https://github.com/duc
 
 ## Quick Install (Prebuilt Release)
 
-Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest) ships a single prebuilt 4 MB unified firmware binary (`retro-gamer_v2.0.5_olimex-fabgl.img`) containing the bootloader, partition table, Retro-Gamer VGA launcher, Bluepad32/BTstack Bluetooth gamepad stack, and all 12 retro systems, along with `SHA256SUMS.txt`. **No ESP-IDF installation is required.**
+Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest) ships a single prebuilt 4 MB unified firmware binary (`retro-gamer_v2.0.6_olimex-fabgl.img`) containing the bootloader, partition table, Retro-Gamer VGA launcher, Bluepad32/BTstack Bluetooth gamepad stack, and all 12 retro systems, along with `SHA256SUMS.txt`. **No ESP-IDF installation is required.**
 
 ### Option A — Flash from Your Browser (Easiest)
 
-1. Download `retro-gamer_v2.0.5_olimex-fabgl.img` from the [**Latest Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest).
+1. Download `retro-gamer_v2.0.6_olimex-fabgl.img` from the [**Latest Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest).
 2. Connect your **Olimex ESP32-SBC-FabGL** to your computer over **USB-C** (install the WCH CH340X USB-Serial driver if your OS does not assign a serial port automatically).
 3. Open [**Espressif ESP Tool Web**](https://espressif.github.io/esptool-js/) in **Google Chrome** or **Microsoft Edge**.
 4. Select baud rate **`460800`** (use `115200` if your USB cable drops packets), click **Connect**, and select the board's `COMx` / `/dev/ttyUSBx` serial port.
-5. Under **Program**, set Flash Address to **`0x0`**, pick the downloaded `retro-gamer_v2.0.5_olimex-fabgl.img`, and click **Program**.
+5. Under **Program**, set Flash Address to **`0x0`**, pick the downloaded `retro-gamer_v2.0.6_olimex-fabgl.img`, and click **Program**.
 6. Once flashing completes, press **RST** (or power-cycle), insert a **FAT32 MicroSD card** prepared as shown in [MicroSD Card Setup](#microsd-card-setup), and connect VGA monitor, PS/2 keyboard/mouse, and speakers/headphones.
 
 ### Option B — Flash via Command Line (`esptool`)
@@ -52,13 +52,13 @@ Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/late
 pip install esptool
 
 # Windows (replace COM5 with your CH340X serial port)
-esptool --chip esp32 --port COM5 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.5_olimex-fabgl.img
+esptool --chip esp32 --port COM5 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.6_olimex-fabgl.img
 
 # Linux / macOS
-esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.5_olimex-fabgl.img
+esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.6_olimex-fabgl.img
 ```
 
-> **Tip:** Optionally verify download integrity against `SHA256SUMS.txt` (`Get-FileHash retro-gamer_v2.0.5_olimex-fabgl.img -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS.txt` on Linux/macOS).
+> **Tip:** Optionally verify download integrity against `SHA256SUMS.txt` (`Get-FileHash retro-gamer_v2.0.6_olimex-fabgl.img -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS.txt` on Linux/macOS).
 
 ---
 
@@ -108,7 +108,7 @@ Toggle live via **`F7` / `A_RD` → `BT & 2P Gamepads`**, **`F2` / `L2` → `Opt
 - **Lazy Wi-Fi File Manager & NTP Time Sync (`launcher/main/webui.c`):**
   - Built-in HTTP server initializes lazily only when Wi-Fi is enabled/connected (keeping Launcher internal DRAM plentiful alongside Bluetooth), letting you upload and manage ROMs, covers, and saves from any browser on your LAN with automatic SNTP clock sync (`pool.ntp.org`).
 - **PSRAM-Optimized Cores (`extram_bss` & Flash `.rodata`):**
-  - Emulator static RAM buffers (`nofrendo` with **140 NES mappers**, dirty iNES header cleanup, & **3.5 MB ROM support**, `gnuboy`, `smsplus` with Mode 4 224/240-line support, `pce-go`, `gw-emulator`, `snes9x`, `gwenesis`, `prboom`) and YM2612 lookup tables are placed in PSRAM, **`esp_himem` bank switching** enables up to **6.0 MB SNES** (`snes9x`) and **~6.25 MB Mega Drive / Sega SSF2** (`gwenesis`) ROMs, `snes9x` runs with **`-O3`**, `MixMono` audio, DRAM-resident lookup tables, double-buffered video, a `512 KB` PSRAM OSD reserve, chunked SD read retries, and a toggleable **`Color math` (`Fast` / `On`)** mode with per-scanline HDMA sky gradients and sub-screen layer preservation. PrBoom's `mobjinfo` lives in Flash `.rodata`, `Z_Malloc` targets PSRAM with a 16-slot mutex-protected LRU SFX cache and hardened Freedoom WAD patch/read validation, `nes6502_execute` stays pinned in fast IRAM for locked 60 FPS gameplay, and cores return to the Launcher with graceful alerts instead of panicking on oversized or corrupt ROMs.
+  - Emulator static RAM buffers (`nofrendo` with **140 NES mappers**, dirty iNES header cleanup, & **3.5 MB ROM support**, `gnuboy`, `smsplus` with Mode 4 224/240-line support, `pce-go`, `gw-emulator`, `snes9x`, `gwenesis`, `prboom`) and YM2612 lookup tables are placed in PSRAM, **`esp_himem` bank switching** enables up to **6.0 MB SNES** (`snes9x`) and **~6.25 MB Mega Drive / Sega SSF2** (`gwenesis`) ROMs, `snes9x` runs with **`-O3`**, `MixMono` audio, DRAM-resident lookup tables, double-buffered video, a `512 KB` PSRAM OSD reserve, chunked SD read retries, and a toggleable **`Color math` (`Fast` / `On`)** mode with per-scanline HDMA sky gradients and sub-screen layer preservation. PrBoom's `mobjinfo` lives in Flash `.rodata`, `Z_Malloc` targets PSRAM with a 16-slot mutex-protected LRU SFX cache, hardened Freedoom WAD patch/read validation, and an optional recommended-settings prompt on launch (`VGA Dithering: On`, `Gamma Boost: 3/9`, `CRT TV: Off`), `nes6502_execute` stays pinned in fast IRAM for locked 60 FPS gameplay, and cores return to the Launcher with graceful alerts instead of panicking on oversized or corrupt ROMs.
 
 ---
 
