@@ -483,11 +483,20 @@ void render_line(int line)
     if (!overscan)
       vline -= top_border;
 
-    memcpy(
-      bitmap.data + (vline * bitmap.pitch),
-      internal_buffer,
-      bitmap.viewport.w + 2*bitmap.viewport.x
-    );
+    if (vline >= 0 && vline < bitmap.height)
+    {
+      int copy_w = bitmap.viewport.w + 2 * bitmap.viewport.x;
+      if (copy_w > bitmap.pitch)
+        copy_w = bitmap.pitch;
+      if (copy_w > 0)
+      {
+        memcpy(
+          bitmap.data + (vline * bitmap.pitch),
+          internal_buffer,
+          copy_w
+        );
+      }
+    }
   }
 }
 

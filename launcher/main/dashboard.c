@@ -556,6 +556,24 @@ static rg_gui_event_t set_dither_cb(rg_gui_option_t *option, rg_gui_event_t even
     return RG_DIALOG_VOID;
 }
 
+static rg_gui_event_t set_crt_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    static const char *crt_names[RG_CRT_COUNT] = {"Off", "Scanlines", "CRT Warm", "CRT Grille"};
+    int mode = (int)rg_display_get_crt_mode();
+    if (event == RG_DIALOG_PREV)
+        mode = (mode + RG_CRT_COUNT - 1) % RG_CRT_COUNT;
+    else if (event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
+        mode = (mode + 1) % RG_CRT_COUNT;
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
+    {
+        rg_display_set_crt_mode((rg_crt_mode_t)mode);
+        snprintf(option->value, 31, "%s", crt_names[mode]);
+        return RG_DIALOG_REDRAW;
+    }
+    snprintf(option->value, 31, "%s", crt_names[mode]);
+    return RG_DIALOG_VOID;
+}
+
 static rg_gui_event_t set_kbd_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
     if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
@@ -646,6 +664,7 @@ static void open_settings_modal(void)
     const rg_gui_option_t options[] = {
         {1, "UI Theme",           "-", RG_DIALOG_FLAG_NORMAL, &set_theme_cb},
         {2, "VGA Dithering",      "-", RG_DIALOG_FLAG_NORMAL, &set_dither_cb},
+        {15, "CRT TV Effect",     "-", RG_DIALOG_FLAG_NORMAL, &set_crt_cb},
         {3, "Keyboard Layout",    "-", RG_DIALOG_FLAG_NORMAL, &set_kbd_cb},
         {4, "Volume",             "-", RG_DIALOG_FLAG_NORMAL, &set_volume_cb},
         {5, "Timezone (NTP)",     "-", RG_DIALOG_FLAG_NORMAL, &set_tz_cb},

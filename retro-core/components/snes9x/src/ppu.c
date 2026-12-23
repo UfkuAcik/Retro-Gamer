@@ -457,14 +457,16 @@ void S9xSetPPU(uint8_t Byte, uint16_t Address)
       case 0x2130: /* Fixed colour addition or screen addition */
          if (Byte != Memory.FillRAM [Address])
          {
-            FLUSH_REDRAW();
+            if (!Settings.DisableTransparency)
+               FLUSH_REDRAW();
             PPU.RecomputeClipWindows = true;
          }
          break;
       case 0x2131: /* Colour addition or subtraction select */
          if (Byte != Memory.FillRAM[0x2131])
          {
-            FLUSH_REDRAW();
+            if (!Settings.DisableTransparency)
+               FLUSH_REDRAW();
             /* Backgrounds 1 - 4, objects and backdrop colour add/sub enable */
             Memory.FillRAM[0x2131] = Byte;
          }
@@ -472,7 +474,8 @@ void S9xSetPPU(uint8_t Byte, uint16_t Address)
       case 0x2132:
          if (Byte != Memory.FillRAM [0x2132])
          {
-            FLUSH_REDRAW();
+            if (!Settings.DisableTransparency)
+               FLUSH_REDRAW();
             /* Colour data for fixed colour addition/subtraction */
             if (Byte & 0x80)
                PPU.FixedColourBlue = Byte & 0x1f;

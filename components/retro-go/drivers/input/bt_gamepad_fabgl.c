@@ -21,7 +21,7 @@
 #define BT_SETTING_ENABLE      "BtEnable"
 #define BT_SETTING_GAME_SLOTS  "BtGameSlots"
 #define BT_TASK_STACK_BYTES    7168
-#define BT_GAME_SCAN_WINDOW_MS 20000
+#define BT_GAME_SCAN_WINDOW_MS 10000
 
 #ifdef CONFIG_BLUEPAD32_MAX_DEVICES
 #define BT_MAX_SLOTS CONFIG_BLUEPAD32_MAX_DEVICES
@@ -440,8 +440,8 @@ static int get_scan_stop_threshold(void)
     if (rg_system_get_app()->isLauncher)
         return BT_MAX_SLOTS;
     int t = s_game_target_slots;
-    if (t < 1)
-        t = 1;
+    if (t < 0)
+        t = 0;
     if (t > BT_MAX_SLOTS)
         t = BT_MAX_SLOTS;
     return t;
@@ -804,11 +804,26 @@ void bt_gamepad_fabgl_init(void)
     s_hotkeys_latched = 0;
 
     s_enabled = rg_settings_get_number(NS_GLOBAL, BT_SETTING_ENABLE, 1) != 0;
-    s_scanning = s_enabled;
     s_manual_scan = false;
-    s_scan_suppressed = !s_enabled;
-    int saved_slots = (int)rg_settings_get_number(NS_GLOBAL, BT_SETTING_GAME_SLOTS, 1);
-    s_game_target_slots = (saved_slots >= 2) ? BT_MAX_SLOTS : 1;
+    int saved_slots = (int)rg_settings_get_number(NS_GLOBAL, BT_SETTING_GAME_SLOTS, 0);
+    if (saved_slots < 0)
+        saved_slots = 0;
+    if (saved_slots > BT_MAX_SLOTS)
+        saved_slots = BT_MAX_SLOTS;
+    s_game_target_slots = saved_slots;
+
+    if (!rg_system_get_app()->isLauncher && saved_slots == 0)
+    {
+        // No BT gamepad was active when launching from Launcher: skip active inquiry scan
+        // to avoid RF/CPU buzz on game title screens; passive reconnect & manual scan remain available.
+        s_scanning = false;
+        s_scan_suppressed = true;
+    }
+    else
+    {
+        s_scanning = s_enabled;
+        s_scan_suppressed = !s_enabled;
+    }
 
     log_mappings_file_inventory();
 
@@ -913,7 +928,11 @@ int bt_gamepad_fabgl_connected_count(void)
 void bt_gamepad_fabgl_save_session_slots(void)
 {
     int count = bt_gamepad_fabgl_connected_count();
-    rg_settings_set_number(NS_GLOBAL, BT_SETTING_GAME_SLOTS, (count >= 2) ? 2 : 1);
+    if (count < 0)
+        count = 0;
+    if (count > BT_MAX_SLOTS)
+        count = BT_MAX_SLOTS;
+    rg_settings_set_number(NS_GLOBAL, BT_SETTING_GAME_SLOTS, count);
 }
 
 uint32_t bt_gamepad_fabgl_get_hotkeys(void)

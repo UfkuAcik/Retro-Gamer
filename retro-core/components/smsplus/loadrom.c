@@ -407,7 +407,9 @@ int load_rom_file(const char *filename)
     file_size -= 512;
   }
 
-  buf_size = file_size < 0x4000 ? 0x4000 : file_size;
+  buf_size = (file_size + 0x3FFF) & ~0x3FFF;
+  if (buf_size < 0x4000)
+    buf_size = 0x4000;
   buf = calloc(1, buf_size);
   if (!buf) { fclose(fd); return 0; }
 

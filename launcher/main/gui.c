@@ -32,7 +32,11 @@ void gui_init(bool cold_boot)
 {
     gui = (retro_gui_t){
         .selected_tab = rg_settings_get_number(NS_APP, SETTING_SELECTED_TAB, 0),
+    #ifdef RG_TARGET_OLIMEX_FABGL
+        .startup_mode = rg_settings_get_number(NS_APP, SETTING_STARTUP_MODE, 1),
+    #else
         .startup_mode = rg_settings_get_number(NS_APP, SETTING_STARTUP_MODE, 0),
+    #endif
         .language     = rg_settings_get_number(NS_APP, SETTING_LANGUAGE, 0),
         .color_theme  = rg_settings_get_number(NS_APP, SETTING_COLOR_THEME, 0),
         .start_screen = rg_settings_get_number(NS_APP, SETTING_START_SCREEN, START_SCREEN_AUTO),

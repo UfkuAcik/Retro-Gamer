@@ -754,18 +754,314 @@ stereo_exit:;
    }
 }
 
+#ifdef RG_TARGET_OLIMEX_FABGL
+static INLINE void MixMono(int32_t sample_frames)
+{
+   int32_t pitch_mod = SoundData.pitch_mod & ~APU.DSP[APU_NON];
+
+   uint32_t J;
+   for (J = 0; J < NUM_CHANNELS; J++)
+   {
+      uint32_t I;
+      int32_t V;
+      int32_t mono_vol;
+      uint32_t freq0;
+      uint8_t mod;
+      Channel* ch = &SoundData.channels[J];
+
+      if (ch->state == SOUND_SILENT)
+         continue;
+
+      freq0 = ch->frequency;
+      mod   = pitch_mod & (1 << J);
+
+      if (ch->needs_decode)
+      {
+         DecodeBlock(ch);
+         ch->needs_decode = false;
+         ch->sample = ch->block[0];
+         ch->sample_pointer = freq0 >> FIXED_POINT_SHIFT;
+         if (ch->sample_pointer == 0)
+            ch->sample_pointer = 1;
+         if (ch->sample_pointer > SOUND_DECODE_LENGTH)
+            ch->sample_pointer = SOUND_DECODE_LENGTH - 1;
+
+         ch->next_sample = ch->block[ch->sample_pointer];
+         ch->interpolate = 0;
+
+         if (Settings.InterpolatedSound && freq0 < FIXED_POINT && !mod)
+            ch->interpolate = ((ch->next_sample - ch->sample) * (int32_t) freq0) / (int32_t) FIXED_POINT;
+      }
+      mono_vol = (ch->left_vol_level + ch->right_vol_level) >> 1;
+      V = (ch->sample * mono_vol) >> 7;
+
+      for (I = 0; I < (uint32_t) sample_frames; I++)
+      {
+         uint32_t freq = freq0;
+
+         if (mod)
+            freq = PITCH_MOD(freq, wave [I]);
+
+         ch->env_error += ch->erate;
+         if (ch->env_error >= FIXED_POINT)
+         {
+            uint32_t step = ch->env_error >> FIXED_POINT_SHIFT;
+
+            switch (ch->state)
+            {
+            case SOUND_ATTACK:
+               ch->env_error &= FIXED_POINT_REMAINDER;
+               ch->envx += step << 1;
+               ch->envxx = ch->envx << ENVX_SHIFT;
+
+               if (ch->envx >= 126)
+               {
+                  ch->envx = 127;
+                  ch->envxx = 127 << ENVX_SHIFT;
+                  ch->state = SOUND_DECAY;
+                  if (ch->sustain_level != 8)
+                  {
+                     S9xSetEnvRate(ch, ch->decay_rate, -1,
+                                   (MAX_ENVELOPE_HEIGHT * ch->sustain_level) >> 3, 1 << 28);
+                     break;
+                  }
+                  ch->state = SOUND_SUSTAIN;
+                  S9xSetEnvRate(ch, ch->sustain_rate, -1, 0, 2 << 28);
+               }
+               break;
+            case SOUND_DECAY:
+               while (ch->env_error >= FIXED_POINT)
+               {
+                  ch->envxx = (ch->envxx >> 8) * 255;
+                  ch->env_error -= FIXED_POINT;
+               }
+               ch->envx = ch->envxx >> ENVX_SHIFT;
+               if (ch->envx <= ch->envx_target)
+               {
+                  if (ch->envx <= 0)
+                  {
+                     S9xAPUSetEndOfSample(J, ch);
+                     goto mono_exit;
+                  }
+                  ch->state = SOUND_SUSTAIN;
+                  S9xSetEnvRate(ch, ch->sustain_rate, -1, 0, 2 << 28);
+               }
+               break;
+            case SOUND_SUSTAIN:
+               while (ch->env_error >= FIXED_POINT)
+               {
+                  ch->envxx = (ch->envxx >> 8) * 255;
+                  ch->env_error -= FIXED_POINT;
+               }
+               ch->envx = ch->envxx >> ENVX_SHIFT;
+               if (ch->envx <= 0)
+               {
+                  S9xAPUSetEndOfSample(J, ch);
+                  goto mono_exit;
+               }
+               break;
+            case SOUND_RELEASE:
+               while (ch->env_error >= FIXED_POINT)
+               {
+                  ch->envxx -= (MAX_ENVELOPE_HEIGHT << ENVX_SHIFT) / 256;
+                  ch->env_error -= FIXED_POINT;
+               }
+               ch->envx = ch->envxx >> ENVX_SHIFT;
+               if (ch->envx <= 0)
+               {
+                  S9xAPUSetEndOfSample(J, ch);
+                  goto mono_exit;
+               }
+               break;
+            case SOUND_INCREASE_LINEAR:
+               ch->env_error &= FIXED_POINT_REMAINDER;
+               ch->envx += step << 1;
+               ch->envxx = ch->envx << ENVX_SHIFT;
+
+               if (ch->envx >= 126)
+               {
+                  ch->envx = 127;
+                  ch->envxx = 127 << ENVX_SHIFT;
+                  ch->state = SOUND_GAIN;
+                  ch->mode = MODE_GAIN;
+                  S9xSetEnvRate(ch, 0, -1, 0, 0);
+               }
+               break;
+            case SOUND_INCREASE_BENT_LINE:
+               if (ch->envx >= (MAX_ENVELOPE_HEIGHT * 3) / 4)
+               {
+                  while (ch->env_error >= FIXED_POINT)
+                  {
+                     ch->envxx += (MAX_ENVELOPE_HEIGHT << ENVX_SHIFT) / 256;
+                     ch->env_error -= FIXED_POINT;
+                  }
+                  ch->envx = ch->envxx >> ENVX_SHIFT;
+               }
+               else
+               {
+                  ch->env_error &= FIXED_POINT_REMAINDER;
+                  ch->envx += step << 1;
+                  ch->envxx = ch->envx << ENVX_SHIFT;
+               }
+
+               if (ch->envx >= 126)
+               {
+                  ch->envx = 127;
+                  ch->envxx = 127 << ENVX_SHIFT;
+                  ch->state = SOUND_GAIN;
+                  ch->mode = MODE_GAIN;
+                  S9xSetEnvRate(ch, 0, -1, 0, 0);
+               }
+               break;
+            case SOUND_DECREASE_LINEAR:
+               ch->env_error &= FIXED_POINT_REMAINDER;
+               ch->envx -= step << 1;
+               ch->envxx = ch->envx << ENVX_SHIFT;
+               if (ch->envx <= 0)
+               {
+                  S9xAPUSetEndOfSample(J, ch);
+                  goto mono_exit;
+               }
+               break;
+            case SOUND_DECREASE_EXPONENTIAL:
+               while (ch->env_error >= FIXED_POINT)
+               {
+                  ch->envxx = (ch->envxx >> 8) * 255;
+                  ch->env_error -= FIXED_POINT;
+               }
+               ch->envx = ch->envxx >> ENVX_SHIFT;
+               if (ch->envx <= 0)
+               {
+                  S9xAPUSetEndOfSample(J, ch);
+                  goto mono_exit;
+               }
+               break;
+            case SOUND_GAIN:
+               S9xSetEnvRate(ch, 0, -1, 0, 0);
+               break;
+            }
+            ch-> left_vol_level = (ch->envx * ch->volume_left) / 128;
+            ch->right_vol_level = (ch->envx * ch->volume_right) / 128;
+            mono_vol = (ch->left_vol_level + ch->right_vol_level) >> 1;
+            V = (ch->sample * mono_vol) >> 7;
+         }
+
+         ch->count += freq;
+         if (ch->count >= FIXED_POINT)
+         {
+            uint32_t adv = ch->count >> FIXED_POINT_SHIFT;
+            ch->sample_pointer += adv;
+            ch->count &= FIXED_POINT_REMAINDER;
+
+            ch->sample = ch->next_sample;
+            if (ch->sample_pointer >= SOUND_DECODE_LENGTH)
+            {
+               if (JUST_PLAYED_LAST_SAMPLE(ch))
+               {
+                  S9xAPUSetEndOfSample(J, ch);
+                  goto mono_exit;
+               }
+               do
+               {
+                  ch->sample_pointer -= SOUND_DECODE_LENGTH;
+                  if (ch->last_block)
+                  {
+                     if (!ch->loop)
+                     {
+                        ch->sample_pointer = LAST_SAMPLE;
+                        ch->next_sample = ch->sample;
+                        break;
+                     }
+                     else
+                     {
+                        uint8_t *dir;
+
+                        S9xAPUSetEndX(J);
+                        ch->last_block = false;
+                        dir = S9xGetSampleAddress(ch->sample_number);
+                        ch->block_pointer = READ_WORD(dir + 2);
+                     }
+                  }
+                  DecodeBlock(ch);
+               }
+               while (ch->sample_pointer >= SOUND_DECODE_LENGTH);
+               if (!JUST_PLAYED_LAST_SAMPLE(ch))
+                  ch->next_sample = ch->block [ch->sample_pointer];
+            }
+            else
+               ch->next_sample = ch->block [ch->sample_pointer];
+
+            if (ch->type == SOUND_SAMPLE)
+            {
+               if (Settings.InterpolatedSound && freq < FIXED_POINT && !mod)
+               {
+                  ch->interpolate = ((ch->next_sample - ch->sample) * (int32_t) freq) / (int32_t) FIXED_POINT;
+                  ch->sample = (int16_t)(ch->sample + (((ch->next_sample - ch->sample) * (int32_t)(ch->count)) / (int32_t) FIXED_POINT));
+               }
+               else
+                  ch->interpolate = 0;
+            }
+            else
+            {
+               /* Snes9x 1.53's SPC_DSP.cpp, by blargg */
+               int32_t feedback = (so.noise_gen << 13) ^ (so.noise_gen << 14);
+               so.noise_gen = (feedback & 0x4000) ^ (so.noise_gen >> 1);
+               ch->sample = (so.noise_gen << 17) >> 17;
+               ch->interpolate = 0;
+            }
+
+            V = (ch->sample * mono_vol) >> 7;
+         }
+         else if (ch->interpolate)
+         {
+            int32_t s = (int32_t) ch->sample + ch->interpolate;
+
+            CLIP16(s);
+            ch->sample = (int16_t) s;
+            V = (ch->sample * mono_vol) >> 7;
+         }
+
+         if (pitch_mod & (1 << (J + 1)))
+            wave [I] = ch->sample * ch->envx;
+
+         MixBuffer [I] += V;
+      }
+mono_exit:;
+   }
+}
+#endif
+
 void S9xMixSamples(int16_t* buffer, int32_t sample_count)
 {
    int32_t J;
    int32_t I;
+   bool echo_on = !Settings.DisableSoundEcho && SoundData.echo_enable;
 
-   if (SoundData.echo_enable)
+#ifdef RG_TARGET_OLIMEX_FABGL
+   if (!echo_on)
+   {
+      int32_t sample_frames = sample_count >> 1;
+      int32_t master_mono = (SoundData.master_volume[0] + SoundData.master_volume[1]) >> 1;
+      memset(MixBuffer, 0, sample_frames * sizeof(MixBuffer[0]));
+      MixMono(sample_frames);
+      for (J = 0; J < sample_frames; J++)
+      {
+         I = (MixBuffer[J] * master_mono) >> 7;
+         CLIP16(I);
+         buffer[J << 1] = (int16_t)I;
+         buffer[(J << 1) + 1] = (int16_t)I;
+      }
+      return;
+   }
+#endif
+
+   if (echo_on)
       memset(EchoBuffer, 0, sample_count * sizeof(EchoBuffer [0]));
    memset(MixBuffer, 0, sample_count * sizeof(MixBuffer [0]));
    MixStereo(sample_count);
 
    /* Mix and convert waveforms */
-   if (SoundData.echo_enable && SoundData.echo_buffer_size)
+   if (echo_on && SoundData.echo_buffer_size)
    {
       /* 16-bit stereo sound with echo enabled ... */
       if (FilterTapDefinitionBitfield == 0)
@@ -833,14 +1129,35 @@ void S9xMixSamplesLowPass(int16_t* buffer, int32_t sample_count, int32_t low_pas
    /* Single-pole low-pass filter (6 dB/octave) */
    int32_t low_pass_factor_a = low_pass_range;
    int32_t low_pass_factor_b = 0x10000 - low_pass_factor_a;
+   bool echo_on = !Settings.DisableSoundEcho && SoundData.echo_enable;
 
-   if (SoundData.echo_enable)
+#ifdef RG_TARGET_OLIMEX_FABGL
+   if (!echo_on)
+   {
+      int32_t sample_frames = sample_count >> 1;
+      int32_t master_mono = (SoundData.master_volume[0] + SoundData.master_volume[1]) >> 1;
+      int32_t *low_pass_sample = &MixOutputPrev[0];
+      memset(MixBuffer, 0, sample_frames * sizeof(MixBuffer[0]));
+      MixMono(sample_frames);
+      for (J = 0; J < sample_frames; J++)
+      {
+         I = (MixBuffer[J] * master_mono) >> 7;
+         CLIP16(I);
+         (*low_pass_sample) = (((*low_pass_sample) * low_pass_factor_a) + (I * low_pass_factor_b)) >> 16;
+         buffer[J << 1] = (int16_t)(*low_pass_sample);
+         buffer[(J << 1) + 1] = (int16_t)(*low_pass_sample);
+      }
+      return;
+   }
+#endif
+
+   if (echo_on)
       memset(EchoBuffer, 0, sample_count * sizeof(EchoBuffer [0]));
    memset(MixBuffer, 0, sample_count * sizeof(MixBuffer [0]));
    MixStereo(sample_count);
 
    /* Mix and convert waveforms */
-   if (SoundData.echo_enable && SoundData.echo_buffer_size)
+   if (echo_on && SoundData.echo_buffer_size)
    {
       /* 16-bit stereo sound with echo enabled ... */
       if (FilterTapDefinitionBitfield == 0)

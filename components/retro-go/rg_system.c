@@ -477,6 +477,18 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
     }
 
     rg_settings_init(enterRecoveryMode || showCrashDialog);
+#ifdef RG_TARGET_OLIMEX_FABGL
+    if (!enterRecoveryMode && !showCrashDialog &&
+        rg_settings_get_number(NS_GLOBAL, "Migration", 0) < 2050)
+    {
+        rg_settings_set_number("launcher", "StartupMode", 1);
+        rg_settings_set_string(NS_BOOT, SETTING_BOOT_NAME, NULL);
+        rg_settings_set_string(NS_BOOT, SETTING_BOOT_ARGS, NULL);
+        rg_settings_set_number(NS_BOOT, SETTING_BOOT_FLAGS, 0);
+        rg_settings_set_number(NS_GLOBAL, "Migration", 2050);
+        rg_settings_commit();
+    }
+#endif
 #if RG_INPUT_PS2_ENABLE
     rg_input_set_kbd_layout((rg_kbd_layout_t)rg_settings_get_number(NS_GLOBAL, "KbdLayout", RG_KBD_LAYOUT_TR_Q));
 #endif

@@ -32,6 +32,7 @@
 #include <i_main.h>
 #include <m_argv.h>
 #include <m_fixed.h>
+#include <m_menu.h>
 #include <m_misc.h>
 #include <r_draw.h>
 #include <r_fps.h>
@@ -49,6 +50,7 @@
 
 #define AUDIO_BUFFER_LENGTH (AUDIO_SAMPLE_RATE / TICRATE + 1)
 #define NUM_MIX_CHANNELS 8
+#define SFX_CACHE_SLOTS  16
 
 static rg_surface_t *update;
 static rg_app_t *app;
@@ -69,25 +71,147 @@ typedef struct {
 } doom_sfx_t;
 
 typedef struct {
+    int sfxid;
+    int lumpnum;
+    const doom_sfx_t *data;
+    size_t sample_count;
+    uint32_t last_use;
+} sfx_cache_entry_t;
+
+typedef struct {
     const doom_sfx_t *sfx;
+    size_t length;
     size_t pos;
     float factor;
     int starttic;
 } channel_t;
 
 static channel_t channels[NUM_MIX_CHANNELS];
-static const doom_sfx_t *sfx[NUMSFX];
+static sfx_cache_entry_t sfx_cache[SFX_CACHE_SLOTS];
+static uint32_t sfx_cache_clock = 0;
+static rg_mutex_t *sound_mutex = NULL;
 static rg_audio_sample_t mixbuffer[AUDIO_BUFFER_LENGTH];
 static const music_player_t *music_player = &opl_synth_player;
 static bool musicPlaying = false;
 static volatile bool soundTaskStop = false;
 static volatile bool soundTaskRunning = false;
+static volatile bool soundTaskPaused = false;
+static volatile bool soundTaskInPause = false;
 
 static void stop_sound_task(void)
 {
+    soundTaskPaused = false;
     soundTaskStop = true;
     for (int i = 0; i < 50 && soundTaskRunning; ++i)
         rg_task_delay(10);
+}
+
+static bool sfx_ptr_in_use_locked(const doom_sfx_t *ptr)
+{
+    if (!ptr)
+        return false;
+    for (int i = 0; i < NUM_MIX_CHANNELS; i++)
+    {
+        if (channels[i].sfx == ptr)
+            return true;
+    }
+    return false;
+}
+
+static const doom_sfx_t *sfx_cache_get(int sfxid, size_t *out_len)
+{
+    if (sfxid <= 0 || sfxid >= NUMSFX)
+        return NULL;
+
+    int lumpnum = S_sfx[sfxid].lumpnum;
+    if (lumpnum < 0)
+        return NULL;
+
+    if (sound_mutex)
+        rg_mutex_take(sound_mutex, 100);
+
+    // Cache hit
+    for (int i = 0; i < SFX_CACHE_SLOTS; i++)
+    {
+        if (sfx_cache[i].data && sfx_cache[i].sfxid == sfxid && sfx_cache[i].lumpnum == lumpnum)
+        {
+            sfx_cache[i].last_use = ++sfx_cache_clock;
+            const doom_sfx_t *ret = sfx_cache[i].data;
+            if (out_len)
+                *out_len = sfx_cache[i].sample_count;
+            if (sound_mutex)
+                rg_mutex_give(sound_mutex);
+            return ret;
+        }
+    }
+
+    // Choose an empty slot or LRU entry not currently playing on any channel
+    int victim = -1;
+    uint32_t oldest_use = UINT32_MAX;
+    for (int i = 0; i < SFX_CACHE_SLOTS; i++)
+    {
+        if (!sfx_cache[i].data)
+        {
+            victim = i;
+            break;
+        }
+        if (!sfx_ptr_in_use_locked(sfx_cache[i].data) && sfx_cache[i].last_use < oldest_use)
+        {
+            oldest_use = sfx_cache[i].last_use;
+            victim = i;
+        }
+    }
+
+    if (victim < 0)
+    {
+        if (sound_mutex)
+            rg_mutex_give(sound_mutex);
+        return NULL;
+    }
+
+    int evict_lump = sfx_cache[victim].data ? sfx_cache[victim].lumpnum : -1;
+    sfx_cache[victim].data = NULL;
+    sfx_cache[victim].sfxid = 0;
+    sfx_cache[victim].lumpnum = -1;
+    sfx_cache[victim].sample_count = 0;
+
+    if (sound_mutex)
+        rg_mutex_give(sound_mutex);
+
+    if (evict_lump >= 0)
+        W_UnlockLumpNum(evict_lump);
+
+    int lump_len = W_LumpLength(lumpnum);
+    if (lump_len <= 8)
+        return NULL;
+
+    const doom_sfx_t *data = W_CacheLumpNum(lumpnum);
+    if (!data || data->samplerate == 0)
+    {
+        if (data)
+            W_UnlockLumpNum(lumpnum);
+        return NULL;
+    }
+
+    uint32_t hdr_len = (uint32_t)data->length | ((uint32_t)data->unused2 << 16);
+    size_t max_len = (size_t)(lump_len - 8);
+    size_t sample_count = (hdr_len > 0 && hdr_len < max_len) ? (size_t)hdr_len : max_len;
+
+    if (sound_mutex)
+        rg_mutex_take(sound_mutex, 100);
+
+    sfx_cache[victim].sfxid = sfxid;
+    sfx_cache[victim].lumpnum = lumpnum;
+    sfx_cache[victim].data = data;
+    sfx_cache[victim].sample_count = sample_count;
+    sfx_cache[victim].last_use = ++sfx_cache_clock;
+
+    if (sound_mutex)
+        rg_mutex_give(sound_mutex);
+
+    if (out_len)
+        *out_len = sample_count;
+    return data;
 }
 
 // TO DO: Detect when menu is open so we can send better keys.
@@ -102,13 +226,29 @@ static const struct {int mask; int *key;} keymap[] = {
     {RG_KEY_B, &key_speed},
     {RG_KEY_B, &key_strafe},
     {RG_KEY_B, &key_backspace},
+#ifndef RG_TARGET_OLIMEX_FABGL
     {RG_KEY_MENU, &key_escape},
+#endif
     {RG_KEY_OPTION, &key_map},
     {RG_KEY_START, &key_use},
     {RG_KEY_SELECT, &key_weapontoggle},
 };
 
 static const char *SETTING_GAMMA = "Gamma";
+#ifdef RG_TARGET_OLIMEX_FABGL
+static bool open_doom_menu_pending = false;
+
+static rg_gui_event_t doom_menu_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    (void)option;
+    if (event == RG_DIALOG_ENTER)
+    {
+        open_doom_menu_pending = true;
+        return RG_DIALOG_SELECT;
+    }
+    return RG_DIALOG_VOID;
+}
+#endif
 
 
 static rg_gui_event_t gamma_update_cb(rg_gui_option_t *option, rg_gui_event_t event)
@@ -224,18 +364,23 @@ int I_StartSound(int sfxid, int channel, int vol, int sep, int pitch, int priori
 {
     int oldest = gametic;
     int slot = 0;
+    size_t sfx_len = 0;
+    const doom_sfx_t *data = sfx_cache_get(sfxid, &sfx_len);
 
-    // Unknown sound
-    if (!sfx[sfxid])
+    // Unknown or unavailable sound
+    if (!data || sfx_len == 0 || data->samplerate == 0)
         return -1;
 
-    // These sound are played only once at a time. Stop any running ones.
+    if (sound_mutex)
+        rg_mutex_take(sound_mutex, 100);
+
+    // These sounds are played only once at a time. Stop any running ones.
     if (sfxid == sfx_sawup || sfxid == sfx_sawidl || sfxid == sfx_sawful
         || sfxid == sfx_sawhit || sfxid == sfx_stnmov || sfxid == sfx_pistol)
     {
         for (int i = 0; i < NUM_MIX_CHANNELS; i++)
         {
-            if (channels[i].sfx == sfx[sfxid])
+            if (channels[i].sfx == data)
                 channels[i].sfx = NULL;
         }
     }
@@ -256,17 +401,28 @@ int I_StartSound(int sfxid, int channel, int vol, int sep, int pitch, int priori
     }
 
     channel_t *chan = &channels[slot];
-    chan->sfx = sfx[sfxid];
-    chan->factor = (float)chan->sfx->samplerate / snd_samplerate;
+    chan->sfx = data;
+    chan->length = sfx_len;
+    chan->factor = (float)data->samplerate / snd_samplerate;
     chan->pos = 0;
+    chan->starttic = gametic;
+
+    if (sound_mutex)
+        rg_mutex_give(sound_mutex);
 
     return slot;
 }
 
 void I_StopSound(int handle)
 {
-    if (handle < NUM_MIX_CHANNELS)
+    if (handle >= 0 && handle < NUM_MIX_CHANNELS)
+    {
+        if (sound_mutex)
+            rg_mutex_take(sound_mutex, 100);
         channels[handle].sfx = NULL;
+        if (sound_mutex)
+            rg_mutex_give(sound_mutex);
+    }
 }
 
 bool I_SoundIsPlaying(int handle)
@@ -288,6 +444,14 @@ static void soundTask(void *arg)
     soundTaskRunning = true;
     while (!soundTaskStop)
     {
+        if (soundTaskPaused)
+        {
+            soundTaskInPause = true;
+            rg_task_delay(10);
+            continue;
+        }
+        soundTaskInPause = false;
+
         bool haveMusic = snd_MusicVolume > 0 && musicPlaying;
         bool haveSFX = snd_SfxVolume > 0 && I_AnySoundStillPlaying();
 
@@ -298,6 +462,9 @@ static void soundTask(void *arg)
 
         if (haveSFX)
         {
+            if (sound_mutex)
+                rg_mutex_take(sound_mutex, 100);
+
             int16_t *audioBuffer = (int16_t *)mixbuffer;
             int16_t *audioBufferEnd = audioBuffer + AUDIO_BUFFER_LENGTH * 2;
             while (audioBuffer < audioBufferEnd)
@@ -314,7 +481,7 @@ static void soundTask(void *arg)
 
                     size_t pos = (size_t)(chan->pos++ * chan->factor);
 
-                    if (pos >= chan->sfx->length)
+                    if (pos >= chan->length)
                     {
                         chan->sfx = NULL;
                     }
@@ -345,6 +512,9 @@ static void soundTask(void *arg)
                 *audioBuffer++ = totalSample;
                 *audioBuffer++ = totalSample;
             }
+
+            if (sound_mutex)
+                rg_mutex_give(sound_mutex);
         }
 
         if (!haveMusic && !haveSFX)
@@ -359,22 +529,33 @@ static void soundTask(void *arg)
 
 void I_InitSound(void)
 {
-    for (int i = 1; i < NUMSFX; i++)
-    {
-        if (S_sfx[i].lumpnum != -1)
-            sfx[i] = W_CacheLumpNum(S_sfx[i].lumpnum);
-    }
+    if (!sound_mutex)
+        sound_mutex = rg_mutex_create();
+
+    memset(channels, 0, sizeof(channels));
+    memset(sfx_cache, 0, sizeof(sfx_cache));
+    sfx_cache_clock = 0;
 
     music_player->init(snd_samplerate);
     music_player->setvolume(snd_MusicVolume);
 
     soundTaskStop = false;
-    rg_task_create("doom_sound", &soundTask, NULL, 2048, RG_TASK_PRIORITY_2, 1);
+    rg_task_create("doom_sound", &soundTask, NULL, 4096, RG_TASK_PRIORITY_2, 1);
 }
 
 void I_ShutdownSound(void)
 {
     stop_sound_task();
+    memset(channels, 0, sizeof(channels));
+    for (int i = 0; i < SFX_CACHE_SLOTS; i++)
+    {
+        if (sfx_cache[i].data && sfx_cache[i].lumpnum >= 0)
+            W_UnlockLumpNum(sfx_cache[i].lumpnum);
+        sfx_cache[i].data = NULL;
+        sfx_cache[i].sfxid = 0;
+        sfx_cache[i].lumpnum = -1;
+        sfx_cache[i].sample_count = 0;
+    }
     music_player->shutdown();
 }
 
@@ -432,11 +613,38 @@ void I_StartTic(void)
 {
     static int64_t last_time = 0;
     static int32_t prev_joystick = 0x0000;
+#ifndef RG_TARGET_OLIMEX_FABGL
     static int32_t rg_menu_delay = 0;
+#endif
     uint32_t joystick = rg_input_read_gamepad();
     uint32_t changed = prev_joystick ^ joystick;
     event_t event = {0};
 
+#ifdef RG_TARGET_OLIMEX_FABGL
+    if (joystick & (RG_KEY_MENU | RG_KEY_OPTION))
+    {
+        soundTaskPaused = true;
+        for (int i = 0; i < 20 && soundTaskRunning && !soundTaskInPause; ++i)
+            rg_task_delay(10);
+        Z_FreeTags(PU_CACHE, PU_CACHE); // Reclaim cached lumps before opening OSD
+        if (joystick & RG_KEY_MENU)
+            rg_gui_game_menu();
+        else
+            rg_gui_options_menu();
+        if (open_doom_menu_pending)
+        {
+            open_doom_menu_pending = false;
+            M_StartControlPanel();
+        }
+        soundTaskPaused = false;
+        realtic_clock_rate = app->speed * 100;
+        R_InitInterpolation();
+        prev_joystick = rg_input_read_gamepad();
+        rg_system_tick(0);
+        last_time = rg_system_timer();
+        return;
+    }
+#else
     // Long press on menu will open retro-go's menu if needed, instead of DOOM's.
     // This is still needed to quit (DOOM 2) and for the debug menu. We'll unify that mess soon...
     if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
@@ -459,6 +667,7 @@ void I_StartTic(void)
     {
         rg_menu_delay = 0;
     }
+#endif
 
     if (changed)
     {
@@ -471,6 +680,14 @@ void I_StartTic(void)
                 D_PostEvent(&event);
             }
         }
+    #ifdef RG_TARGET_OLIMEX_FABGL
+        if (menuactive && (changed & RG_KEY_START))
+        {
+            event.type = (joystick & RG_KEY_START) ? ev_keydown : ev_keyup;
+            event.data1 = key_enter;
+            D_PostEvent(&event);
+        }
+    #endif
     }
 
     rg_system_tick(rg_system_timer() - last_time);
@@ -540,6 +757,9 @@ bool is_iwad(const char *path)
 static void options_handler(rg_gui_option_t *dest)
 {
     *dest++ = (rg_gui_option_t){0, _("Gamma Boost"), "-", RG_DIALOG_FLAG_NORMAL, &gamma_update_cb};
+#ifdef RG_TARGET_OLIMEX_FABGL
+    *dest++ = (rg_gui_option_t){0x7D00, "DOOM Menu", NULL, RG_DIALOG_FLAG_NORMAL, &doom_menu_cb};
+#endif
     *dest++ = (rg_gui_option_t)RG_DIALOG_END;
 }
 
@@ -568,7 +788,7 @@ void app_main()
     SCREENWIDTH = RG_MIN(rg_display_get_width(), MAX_SCREENWIDTH);
     SCREENHEIGHT = RG_MIN(rg_display_get_height(), MAX_SCREENHEIGHT);
 
-    update = rg_surface_create(SCREENWIDTH, SCREENHEIGHT, RG_PIXEL_PAL565_BE, MEM_FAST);
+    update = rg_surface_create(SCREENWIDTH, SCREENHEIGHT, RG_PIXEL_PAL565_BE, MEM_SLOW);
 
     const char *iwad = NULL;
     const char *pwad = NULL;
@@ -591,8 +811,11 @@ void app_main()
     doom_argv[2] = RG_BASE_PATH_SAVES "/doom";
     doom_argv[3] = "-iwad";
     doom_argv[4] = iwad;
-    doom_argv[5] = "-file";
-    doom_argv[6] = pwad;
+    if (pwad)
+    {
+        doom_argv[5] = "-file";
+        doom_argv[6] = pwad;
+    }
     doom_argv[myargc] = 0;
 
 #ifdef ESP_PLATFORM

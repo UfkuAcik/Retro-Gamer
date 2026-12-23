@@ -107,8 +107,8 @@ void sms_main(void)
 
     app = rg_system_reinit(AUDIO_SAMPLE_RATE, &handlers, NULL);
 
-    updates[0] = rg_surface_create(SMS_WIDTH, SMS_HEIGHT, RG_PIXEL_PAL565_BE, MEM_FAST);
-    updates[1] = rg_surface_create(SMS_WIDTH, SMS_HEIGHT, RG_PIXEL_PAL565_BE, MEM_FAST);
+    updates[0] = rg_surface_create(SMS_WIDTH, 240, RG_PIXEL_PAL565_BE, MEM_SLOW);
+    updates[1] = rg_surface_create(SMS_WIDTH, 240, RG_PIXEL_PAL565_BE, MEM_SLOW);
     currentUpdate = updates[0];
 
     system_reset_config();
@@ -149,18 +149,19 @@ void sms_main(void)
     }
 
     bitmap.width = SMS_WIDTH;
-    bitmap.height = SMS_HEIGHT;
+    bitmap.height = 240;
     bitmap.pitch = bitmap.width;
     bitmap.data = currentUpdate->data;
 
     system_poweron();
 
     updates[0]->offset = bitmap.viewport.x;
-    updates[0]->width = bitmap.viewport.w;
-    updates[0]->height = bitmap.viewport.h;
+    updates[0]->width = RG_MIN(bitmap.viewport.w, SMS_WIDTH);
+    updates[0]->height = RG_MIN(bitmap.viewport.h, 240);
     updates[1]->offset = bitmap.viewport.x;
-    updates[1]->width = bitmap.viewport.w;
-    updates[1]->height = bitmap.viewport.h;
+    updates[1]->width = RG_MIN(bitmap.viewport.w, SMS_WIDTH);
+    updates[1]->height = RG_MIN(bitmap.viewport.h, 240);
+    bitmap.viewport.changed = 0;
 
     if (app->bootFlags & RG_BOOT_RESUME)
     {
@@ -262,6 +263,16 @@ void sms_main(void)
 
         if (drawFrame)
         {
+            if (bitmap.viewport.changed)
+            {
+                updates[0]->offset = bitmap.viewport.x;
+                updates[0]->width = RG_MIN(bitmap.viewport.w, SMS_WIDTH);
+                updates[0]->height = RG_MIN(bitmap.viewport.h, 240);
+                updates[1]->offset = bitmap.viewport.x;
+                updates[1]->width = RG_MIN(bitmap.viewport.w, SMS_WIDTH);
+                updates[1]->height = RG_MIN(bitmap.viewport.h, 240);
+                bitmap.viewport.changed = 0;
+            }
             if (render_copy_palette(currentUpdate->palette))
                 memcpy(updates[currentUpdate == updates[0]]->palette, currentUpdate->palette, 512);
             slowFrame = !rg_display_sync(false);

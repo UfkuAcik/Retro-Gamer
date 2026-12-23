@@ -34,15 +34,15 @@ A high-performance **ESP-IDF** port of [ducalex/retro-go](https://github.com/duc
 
 ## Quick Install (Prebuilt Release)
 
-Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest) ships a single prebuilt 4 MB unified firmware binary (`retro-gamer_v2.0.4_olimex-fabgl.img`) containing the bootloader, partition table, Retro-Gamer VGA launcher, Bluepad32/BTstack Bluetooth gamepad stack, and all 12 retro systems, along with `SHA256SUMS.txt`. **No ESP-IDF installation is required.**
+Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest) ships a single prebuilt 4 MB unified firmware binary (`retro-gamer_v2.0.5_olimex-fabgl.img`) containing the bootloader, partition table, Retro-Gamer VGA launcher, Bluepad32/BTstack Bluetooth gamepad stack, and all 12 retro systems, along with `SHA256SUMS.txt`. **No ESP-IDF installation is required.**
 
 ### Option A — Flash from Your Browser (Easiest)
 
-1. Download `retro-gamer_v2.0.4_olimex-fabgl.img` from the [**Latest Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest).
+1. Download `retro-gamer_v2.0.5_olimex-fabgl.img` from the [**Latest Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest).
 2. Connect your **Olimex ESP32-SBC-FabGL** to your computer over **USB-C** (install the WCH CH340X USB-Serial driver if your OS does not assign a serial port automatically).
 3. Open [**Espressif ESP Tool Web**](https://espressif.github.io/esptool-js/) in **Google Chrome** or **Microsoft Edge**.
 4. Select baud rate **`460800`** (use `115200` if your USB cable drops packets), click **Connect**, and select the board's `COMx` / `/dev/ttyUSBx` serial port.
-5. Under **Program**, set Flash Address to **`0x0`**, pick the downloaded `retro-gamer_v2.0.4_olimex-fabgl.img`, and click **Program**.
+5. Under **Program**, set Flash Address to **`0x0`**, pick the downloaded `retro-gamer_v2.0.5_olimex-fabgl.img`, and click **Program**.
 6. Once flashing completes, press **RST** (or power-cycle), insert a **FAT32 MicroSD card** prepared as shown in [MicroSD Card Setup](#microsd-card-setup), and connect VGA monitor, PS/2 keyboard/mouse, and speakers/headphones.
 
 ### Option B — Flash via Command Line (`esptool`)
@@ -52,13 +52,13 @@ Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/late
 pip install esptool
 
 # Windows (replace COM5 with your CH340X serial port)
-esptool --chip esp32 --port COM5 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.4_olimex-fabgl.img
+esptool --chip esp32 --port COM5 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.5_olimex-fabgl.img
 
 # Linux / macOS
-esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.4_olimex-fabgl.img
+esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.5_olimex-fabgl.img
 ```
 
-> **Tip:** Optionally verify download integrity against `SHA256SUMS.txt` (`Get-FileHash retro-gamer_v2.0.4_olimex-fabgl.img -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS.txt` on Linux/macOS).
+> **Tip:** Optionally verify download integrity against `SHA256SUMS.txt` (`Get-FileHash retro-gamer_v2.0.5_olimex-fabgl.img -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS.txt` on Linux/macOS).
 
 ---
 
@@ -81,7 +81,7 @@ Toggle live via **`F7` / `A_RD` → `BT & 2P Gamepads`**, **`F2` / `L2` → `Opt
 
 - Whenever **any** Bluetooth gamepad is connected in `Auto (2P)` or `Swap BT`, a Bluetooth gamepad is **always Player 1**, and **Player 2** combines the second BT gamepad (if paired) with the PS/2 keyboard.
 - **2-player-enabled cores:** **NES**, **SNES**, **Sega Master System**, **ColecoVision**, **PC Engine**, and **Sega Mega Drive / Genesis**. (Game Gear, GB/GBC, Game & Watch, Atari Lynx, and DOOM remain single-player.)
-- **Smart Audio-Safe Scanning:** In the Launcher, active pairing scan stays open until both BT slots fill (`BT` → `BT1` → `BT2` in the top status bar). When launching a game, the board saves the connected slot count (`BtGameSlots`) so already-powered controllers reconnect during a brief 20-second boot window, then stops active inquiry immediately to keep I2S0 audio smooth while keeping passive BR/EDR reconnect enabled.
+- **Smart Audio-Safe Scanning:** In the Launcher, active pairing scan stays open until both BT slots fill (`BT` → `BT1` → `BT2` in the top status bar). When launching a game, the board saves the connected slot count (`BtGameSlots`); active scanning is skipped when `0` BT controllers are connected and capped at a brief `10`-second reconnect window when controllers are paired, keeping I2S0 audio buzz-free while preserving passive BR/EDR reconnect.
 - **Live Slot Updates:** The **`BT & 2P Gamepads`** dialog auto-refreshes `P1 BT Slot`, `P2 BT Slot`, `Active Route`, and `Pairing Scan` the instant a controller connects or disconnects.
 
 ---
@@ -95,26 +95,26 @@ Toggle live via **`F7` / `A_RD` → `BT & 2P Gamepads`**, **`F2` / `L2` → `Opt
   - **4 Zero-Dither RGB222 UI Themes:** `Midnight Cyan`, `Obsidian Amber`, `Carbon Emerald`, and `Nordic Indigo`, quantized to exact `RG_RGB222_565` hardware levels so chrome never exhibits Bayer dithering artifacts.
 - **DMA VGA Video Driver (`components/retro-go/drivers/display/vga_fabgl.h`):**
   - Uses **`I2S1` Parallel DMA** (`12.5875 MHz` pixel clock from APLL `25.175 MHz`) for standard VESA `640×480@60Hz` DoubleScan output (`320×240` logical framebuffer, 64 colors).
-  - Supports `Fit`, `Full`, and `Zoom` aspect scaling plus fast `RGB565 → RGB222` LUT conversion with optional **2×2 Bayer ordered dithering**.
+  - Supports `Fit`, `Full`, and `Zoom` aspect scaling, fast `RGB565 → RGB222` LUT conversion with optional **2×2 Bayer ordered dithering**, and a **4-mode Hardware CRT TV Effect** (`Off`, `Scanlines`, `CRT Warm`, `CRT Grille`) configurable in both Launcher Settings and the In-Game OSD.
 - **PS/2 Keyboard & Wheel Mouse (`components/retro-go/drivers/input/ps2_fabgl.c`):**
   - Core 1 interrupt-driven dual-port PS/2 driver with IntelliMouse 4-byte wheel negotiation, `<35 µs` EMI glitch filtering for adjacent `GPIO25` DAC1, per-byte ISR timestamp packet resync (`4.5 ms` gap), overflow & spike validation, and **click-edge latching** for reliable single-click UI response.
   - Switchable **US** and **Turkish-Q (`TR-Q`)** keyboard layouts for search and text entry (`F2` / `L2` → `Keyboard Layout`).
 - **Glitch-Free Audio (`components/retro-go/drivers/audio/i2s.c`):**
-  - Uses **`I2S0` Internal DAC1 on `GPIO25` only** (`RG_AUDIO_INT_DAC_CHANNEL_ONLY_1`, leaving `GPIO26/DAC2` free for PS/2 Mouse CLK) with an `8×180` sample DMA ring, software volume attenuation, and `use_apll = false` to avoid interfering with `I2S1` VGA APLL timing. The Launcher uses a silent `Dummy` sink to preserve internal DRAM for Bluetooth and Wi-Fi.
+  - Uses **`I2S0` Internal DAC1 on `GPIO25` only** (`RG_AUDIO_INT_DAC_CHANNEL_ONLY_1`, leaving `GPIO26/DAC2` free for PS/2 Mouse CLK) with a `12×180` sample DMA ring, `.tx_desc_auto_clear = false` (preventing `0x0000` / 0 V rail pops on brief underruns), validated sample-rate switching, idle `GPIO25` LOW clamping in the silent Launcher `Dummy` sink to eliminate headphone buzz, software volume attenuation, and `use_apll = false` to avoid interfering with `I2S1` VGA APLL timing.
 - **CH32V003-Safe MicroSD Storage (`components/retro-go/rg_storage.c`):**
   - Handles the Olimex board's shared/inverted `GPIO13` CS line (`SN74LVC1G04` `U6` inverter driving the CH32V003 UEXT expander CS) with `RG_STORAGE_SDSPI_HOLD_CS 1`, 80-clock `GPIO13=1` cold-boot init, and `10 MHz` HSPI SPI clock.
 - **In-Game OSD & Visual Slot Picker (`components/retro-go/rg_osd_fabgl.c`):**
-  - Pause gameplay with **`ESC`** or virtual gamepad **`HOME`**: switch between 4 Save State slots with live thumbnail previews, Save/Load, toggle aspect scaling, VGA dithering, volume, turbo speed, **`2P Control`**, palette/emulator options, soft/hard reset, or return to the launcher — fully navigable by keyboard, mouse, or Bluetooth gamepad.
+  - Pause gameplay with **`ESC`** or virtual gamepad **`HOME`**: switch between 4 Save State slots with live thumbnail previews, Save/Load, toggle aspect scaling, VGA dithering, **`CRT TV`** effect, volume, turbo speed, **`2P Control`**, palette/emulator options (including **`DOOM Menu`** inside `Palette & Emu`), soft/hard reset, or return to the launcher — fully navigable by keyboard, mouse, or Bluetooth gamepad.
 - **Lazy Wi-Fi File Manager & NTP Time Sync (`launcher/main/webui.c`):**
   - Built-in HTTP server initializes lazily only when Wi-Fi is enabled/connected (keeping Launcher internal DRAM plentiful alongside Bluetooth), letting you upload and manage ROMs, covers, and saves from any browser on your LAN with automatic SNTP clock sync (`pool.ntp.org`).
 - **PSRAM-Optimized Cores (`extram_bss` & Flash `.rodata`):**
-  - Emulator static RAM buffers (`nofrendo` with **140 NES mappers**, dirty iNES header cleanup, & **3.5 MB ROM support**, `gnuboy`, `smsplus`, `pce-go`, `gw-emulator`, `snes9x`, `gwenesis`, `prboom`) and YM2612 lookup tables are placed in PSRAM, **`esp_himem` bank switching** enables up to **6.0 MB SNES** (`snes9x`) and **~6.25 MB Mega Drive / Sega SSF2** (`gwenesis`) ROMs, PrBoom's `mobjinfo` lives in Flash `.rodata`, `nes6502_execute` stays pinned in fast IRAM for locked 60 FPS gameplay, and cores return to the Launcher with graceful alerts instead of panicking on oversized or corrupt ROMs.
+  - Emulator static RAM buffers (`nofrendo` with **140 NES mappers**, dirty iNES header cleanup, & **3.5 MB ROM support**, `gnuboy`, `smsplus` with Mode 4 224/240-line support, `pce-go`, `gw-emulator`, `snes9x`, `gwenesis`, `prboom`) and YM2612 lookup tables are placed in PSRAM, **`esp_himem` bank switching** enables up to **6.0 MB SNES** (`snes9x`) and **~6.25 MB Mega Drive / Sega SSF2** (`gwenesis`) ROMs, `snes9x` runs with **`-O3`**, `MixMono` audio, DRAM-resident lookup tables, double-buffered video, a `512 KB` PSRAM OSD reserve, chunked SD read retries, and a toggleable **`Color math` (`Fast` / `On`)** mode with per-scanline HDMA sky gradients and sub-screen layer preservation. PrBoom's `mobjinfo` lives in Flash `.rodata`, `Z_Malloc` targets PSRAM with a 16-slot mutex-protected LRU SFX cache and hardened Freedoom WAD patch/read validation, `nes6502_execute` stays pinned in fast IRAM for locked 60 FPS gameplay, and cores return to the Launcher with graceful alerts instead of panicking on oversized or corrupt ROMs.
 
 ---
 
 ## Supported Systems & Unified 4 MB Flash Layout
 
-Starting in **`v2.0.0`**, Retro-Gamer uses a **unified single-app 4 MB Flash layout** so the shared **Bluepad32 + BTstack** stack, **Wi-Fi**, **Launcher**, and **all 12 retro systems** fit cleanly in one partition with room to spare (`retro-gamer.bin` ≈ `2.89 MB`, **~83% used**):
+Starting in **`v2.0.0`**, Retro-Gamer uses a **unified single-app 4 MB Flash layout** so the shared **Bluepad32 + BTstack** stack, **Wi-Fi**, **Launcher**, and **all 12 retro systems** fit cleanly in one partition with room to spare (`retro-gamer.bin` ≈ `2.94 MB`, **~84% used**):
 
 | Partition | Type / SubType | Offset | Partition Size | Contents |
 |---|---|---:|---:|---|

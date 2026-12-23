@@ -75,6 +75,7 @@ static uint8_t  Mode7Depths [2];
 static struct {
    SLineData LineData[240];
    SLineMatrixData LineMatrixData[240];
+   uint16_t LineFixedColour[240];
    SOBJLines OBJLines[SNES_HEIGHT_EXTENDED];
 } *LocalState;
 
@@ -297,6 +298,7 @@ void RenderLine(uint8_t C)
       LineData[C].BG[0].HOffset = PPU.BG[0].HOffset;
       LineData[C].BG[1].VOffset = PPU.BG[1].VOffset + 1;
       LineData[C].BG[1].HOffset = PPU.BG[1].HOffset;
+      LocalState->LineFixedColour[C] = BUILD_PIXEL(IPPU.XB[PPU.FixedColourRed], IPPU.XB[PPU.FixedColourGreen], IPPU.XB[PPU.FixedColourBlue]);
 
       if (PPU.BGMode == 7)
       {
@@ -2673,7 +2675,7 @@ void S9xUpdateScreen(void)
 
    black = BLACK | (BLACK << 16);
 
-   if (GFX.Pseudo)
+   if (GFX.Pseudo && !Settings.DisableTransparency)
    {
       GFX.r2131 = 0x5f;
       GFX.r212c &= (Memory.FillRAM [0x212d] | 0xf0);
@@ -2681,7 +2683,7 @@ void S9xUpdateScreen(void)
       GFX.r2130 |= 2;
    }
 
-   if (!PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30 && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip[1].Count[5] == 0))
+   if (!Settings.DisableTransparency && !PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30 && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip[1].Count[5] == 0))
    {
       ClipData* pClip;
 
@@ -3025,6 +3027,9 @@ void S9xUpdateScreen(void)
        * operation. */
 
       uint32_t back = IPPU.ScreenColors [0] | (IPPU.ScreenColors [0] << 16);
+      bool use_fixed_back = Settings.DisableTransparency && !PPU.ForcedBlanking &&
+                            SUB_OR_ADD(5) && (GFX.r2130 & 0x30) != 0x30 &&
+                            !(GFX.r2131 & 0x80);
 
       if (PPU.ForcedBlanking)
          back = black;
@@ -3034,6 +3039,16 @@ void S9xUpdateScreen(void)
          uint32_t y;
          for (y = starty; y <= endy; y++)
          {
+            uint32_t row_back = back;
+            if (use_fixed_back)
+            {
+               uint32_t src_y = IPPU.DoubleHeightPixels ? (y >> 1) : y;
+               if (src_y >= 240) src_y = 239;
+               uint16_t fc = LocalState->LineFixedColour[src_y];
+               uint16_t c0 = IPPU.ScreenColors[0];
+               uint16_t rb = (c0 == 0) ? fc : COLOR_ADD(c0, fc);
+               row_back = rb | ((uint32_t)rb << 16);
+            }
             uint32_t c;
             uint32_t* p = (uint32_t*)(GFX.Screen + y * GFX.Pitch2);
             uint32_t* q = (uint32_t*)((uint16_t*) p + IPPU.RenderedScreenWidth);
@@ -3050,7 +3065,7 @@ void S9xUpdateScreen(void)
                   p += IPPU.Clip [0].Left [c][5] * x2;
 
                   while (p < q)
-                     *p++ = (uint16_t) back;
+                     *p++ = (uint16_t) row_back;
                }
             }
          }
@@ -3060,10 +3075,20 @@ void S9xUpdateScreen(void)
          uint32_t y;
          for (y = starty; y <= endy; y++)
          {
+            uint32_t row_back = back;
+            if (use_fixed_back)
+            {
+               uint32_t src_y = IPPU.DoubleHeightPixels ? (y >> 1) : y;
+               if (src_y >= 240) src_y = 239;
+               uint16_t fc = LocalState->LineFixedColour[src_y];
+               uint16_t c0 = IPPU.ScreenColors[0];
+               uint16_t rb = (c0 == 0) ? fc : COLOR_ADD(c0, fc);
+               row_back = rb | ((uint32_t)rb << 16);
+            }
             uint32_t* p = (uint32_t*)(GFX.Screen + y * GFX.Pitch2);
             uint32_t* q = (uint32_t*)((uint16_t*) p + IPPU.RenderedScreenWidth);
             while (p < q)
-               *p++ = back;
+               *p++ = row_back;
          }
       }
 
@@ -3073,7 +3098,18 @@ void S9xUpdateScreen(void)
          for (y = starty; y <= endy; y++)
             memset(GFX.ZBuffer + y * GFX.ZPitch, 0, IPPU.RenderedScreenWidth);
          GFX.DB = GFX.ZBuffer;
-         RenderScreen(GFX.Screen, false, true, SUB_SCREEN_DEPTH);
+         if (Settings.DisableTransparency && ANYTHING_ON_SUB && ((GFX.r212d & ~GFX.r212c) & 0x1f))
+         {
+            RenderScreen(GFX.Screen, false, true, MAIN_SCREEN_DEPTH);
+            uint8_t saved_212d = GFX.r212d;
+            GFX.r212d = (uint8_t)(saved_212d & ~GFX.r212c);
+            RenderScreen(GFX.Screen, true, true, SUB_SCREEN_DEPTH);
+            GFX.r212d = saved_212d;
+         }
+         else
+         {
+            RenderScreen(GFX.Screen, false, true, SUB_SCREEN_DEPTH);
+         }
       }
    }
 

@@ -52,6 +52,9 @@
 #include "doomstat.h"
 #include "lprintf.h"
 #include "z_zone.h"
+#ifdef ESP_PLATFORM
+#include <esp_heap_caps.h>
+#endif
 
 #define CHUNK_SIZE 4        // Minimum chunk size at which blocks are allocated
 #define ZONEID  0x931d4a11  // signature for block header
@@ -202,7 +205,11 @@ void *(Z_Malloc)(size_t size, int tag, void **user DA(const char *file, int line
 
   size = (size+CHUNK_SIZE-1) & ~(CHUNK_SIZE-1);  // round to chunk size
 
+#ifdef ESP_PLATFORM
+  while (!(block = heap_caps_malloc(size + HEADER_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))) {
+#else
   while (!(block = (malloc)(size + HEADER_SIZE))) {
+#endif
     if (!blockbytag[PU_CACHE])
       I_Error ("Z_Malloc: Failure trying to allocate %lu bytes"
 #ifdef INSTRUMENTED

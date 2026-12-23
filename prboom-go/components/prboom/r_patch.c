@@ -173,10 +173,81 @@ static void createPatch(int id) {
 #endif
 
   patch = &patches[id];
+  int lumpLen = W_LumpLength(patchNum);
+  bool patch_valid = (oldPatch != NULL && lumpLen >= 8);
+  int w = 0, h = 0;
+  if (patch_valid)
+  {
+    w = SHORT(oldPatch->width);
+    h = SHORT(oldPatch->height);
+    if (w <= 0 || w > 1024 || h <= 0 || h > 1024 || (8 + w * 4) > lumpLen)
+      patch_valid = false;
+  }
+  if (patch_valid)
+  {
+    for (x = 0; x < w && patch_valid; x++)
+    {
+      uint32_t colofs = (uint32_t)LONG(oldPatch->columnofs[x]);
+      if (colofs < 8 || colofs >= (uint32_t)lumpLen)
+      {
+        patch_valid = false;
+        break;
+      }
+      uint32_t cur = colofs;
+      while (cur < (uint32_t)lumpLen)
+      {
+        byte topdelta = ((const byte *)oldPatch)[cur];
+        if (topdelta == 0xff)
+          break;
+        if (cur + 3 >= (uint32_t)lumpLen)
+        {
+          patch_valid = false;
+          break;
+        }
+        byte length = ((const byte *)oldPatch)[cur + 1];
+        uint32_t next = cur + (uint32_t)length + 4;
+        if (next > (uint32_t)lumpLen)
+        {
+          patch_valid = false;
+          break;
+        }
+        cur = next;
+      }
+      if (cur >= (uint32_t)lumpLen)
+        patch_valid = false;
+    }
+  }
+  if (!patch_valid)
+  {
+    lprintf(LO_WARN, "createPatch: invalid patch lump %d (%.8s) len=%d w=%d h=%d\n",
+            patchNum, lumpinfo[patchNum].name, lumpLen, w, h);
+    if (oldPatch)
+      W_UnlockLumpNum(patchNum);
+    patch->width = 1;
+    patch->widthmask = 0;
+    patch->height = 1;
+    patch->leftoffset = 0;
+    patch->topoffset = 0;
+    patch->isNotTileable = 1;
+    pixelDataSize = 4;
+    columnsDataSize = sizeof(rcolumn_t);
+    dataSize = pixelDataSize + columnsDataSize;
+    patch->data = Z_Malloc(dataSize, PU_CACHE, (void **)&patch->data);
+    patch->pixels = patch->data;
+    patch->columns = (rcolumn_t *)((unsigned char *)patch->pixels + pixelDataSize);
+    patch->posts = NULL;
+    memset(patch->pixels, 0xff, pixelDataSize);
+    memset(patch->columns, 0x00, columnsDataSize);
+    patch->columns[0].pixels = patch->pixels;
+    patch->columns[0].numPosts = 0;
+    patch->columns[0].posts = NULL;
+    return;
+  }
+
   // proff - 2003-02-16 What about endianess?
-  patch->width = SHORT(oldPatch->width);
+  patch->width = (short)w;
   patch->widthmask = 0;
-  patch->height = SHORT(oldPatch->height);
+  patch->height = (short)h;
   patch->leftoffset = SHORT(oldPatch->leftoffset);
   patch->topoffset = SHORT(oldPatch->topoffset);
   patch->isNotTileable = getPatchIsNotTileable(oldPatch);

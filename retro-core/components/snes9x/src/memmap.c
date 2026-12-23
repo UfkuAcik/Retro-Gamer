@@ -19,6 +19,9 @@
 #ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
 #include "esp32/himem.h"
 #endif
+#ifdef ESP_PLATFORM
+#include <esp_heap_caps.h>
+#endif
 
 #ifdef __W32_HEAP
 #include <malloc.h>
@@ -231,8 +234,8 @@ size_t S9xGetMaxRomSize(void)
 #ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
    size_t max_hi = esp_himem_get_phys_size();
    size_t low_cap = 0x200000;
-   if (Memory.ROM_AllocSize > 0 && Memory.ROM_AllocSize < low_cap)
-      low_cap = Memory.ROM_AllocSize & ~0xFFFFUL;
+   if (Memory.ROM_AllocSize > 0x10000 && (Memory.ROM_AllocSize - 0x10000) < low_cap)
+      low_cap = (Memory.ROM_AllocSize - 0x10000) & ~0xFFFFUL;
    size_t total = low_cap + max_hi;
    if (total > 0x600000)
       total = 0x600000;
@@ -346,6 +349,51 @@ static void Sanitize(char* str, size_t bufsize)
 /* S9xInitMemory()                                                                                     */
 /* This function allocates and zeroes all the memory needed by the emulator                   */
 /**********************************************************************************************/
+static void *snes_alloc_fast_zero(size_t n)
+{
+#ifdef ESP_PLATFORM
+   void *p = heap_caps_calloc(1, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+   if (p)
+      return p;
+#endif
+   return calloc(1, n);
+}
+
+static size_t snes_fread_retry(FILE *fp, void *dst, size_t total)
+{
+   uint8_t *out = (uint8_t *)dst;
+   size_t done = 0;
+   long base_pos = ftell(fp);
+   while (done < total)
+   {
+      size_t chunk = total - done;
+      if (chunk > 32768)
+         chunk = 32768;
+      size_t got = 0;
+      for (int attempt = 0; attempt < 3; ++attempt)
+      {
+         got = fread(out + done, 1, chunk, fp);
+         if (got == chunk)
+            break;
+         clearerr(fp);
+         if (base_pos >= 0)
+            fseek(fp, base_pos + (long)(done + got), SEEK_SET);
+         done += got;
+         chunk -= got;
+         got = 0;
+         if (chunk == 0)
+            break;
+      }
+      if (chunk > 0 && got != chunk)
+      {
+         done += got;
+         break;
+      }
+      done += got;
+   }
+   return done;
+}
+
 bool S9xInitMemory(void)
 {
    Memory.RAM   = (uint8_t*)malloc(RAM_SIZE);
@@ -353,10 +401,10 @@ bool S9xInitMemory(void)
    Memory.VRAM  = (uint8_t*)malloc(VRAM_SIZE);
    Memory.FillRAM = (uint8_t*)malloc(0x8000);
 
-   Memory.Map = (uint8_t**)calloc(MEMMAP_NUM_BLOCKS, sizeof(uint8_t*));
-   Memory.MapInfo = (SMapInfo*)calloc(MEMMAP_NUM_BLOCKS, sizeof(SMapInfo));
+   Memory.Map = (uint8_t**)snes_alloc_fast_zero(MEMMAP_NUM_BLOCKS * sizeof(uint8_t*));
+   Memory.MapInfo = (SMapInfo*)snes_alloc_fast_zero(MEMMAP_NUM_BLOCKS * sizeof(SMapInfo));
 
-   IPPU.ScreenColors = (uint16_t *)calloc(256 * 9, sizeof(uint16_t));
+   IPPU.ScreenColors = (uint16_t *)snes_alloc_fast_zero(256 * 9 * sizeof(uint16_t));
    IPPU.DirectColors = IPPU.ScreenColors + 256;
    IPPU.TileCache = (uint8_t*) calloc(MAX_2BIT_TILES, 128);
    IPPU.TileCached = (uint8_t*) calloc(MAX_2BIT_TILES, 1);
@@ -372,12 +420,21 @@ bool S9xInitMemory(void)
    }
 #endif
 
-   // Try to find the biggest (commercial) ROM size that can fit in our available memory.
-   // const size_t AllocSizes[] = {0x600000, 0x400000, 0x300000, 0x280000, 0x200000, 0x100000, 0x80000, 0};
-   const size_t AllocSizes[] = {0x600000, 0x400000, 0x300000, 0x280000, 0x200000, 0x100000, 0x80000, 0};
+   // Try to find the biggest (commercial) ROM size that can fit while keeping PSRAM headroom
+   // for the in-game OSD (120 KB), save-state previews, screenshots, and FATFS/cJSON.
+   const size_t AllocSizes[] = {0x600000, 0x400000, 0x300000, 0x280000, 0x200000, 0x180000, 0x140000, 0x100000, 0x80000, 0};
+#ifdef ESP_PLATFORM
+   size_t psram_avail = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+   const size_t psram_reserve = 512 * 1024;
+#endif
    for (const size_t *size = AllocSizes; *size && !Memory.ROM; ++size)
    {
-      Memory.ROM_AllocSize = *size + 0x10000 + 0x200; // Extra 64KB for mapping purposes
+      size_t want = *size + 0x10000 + 0x200; // Extra 64KB for mapping purposes
+#ifdef ESP_PLATFORM
+      if (*size > 0x80000 && psram_avail < want + psram_reserve)
+         continue;
+#endif
+      Memory.ROM_AllocSize = want;
       Memory.ROM = (uint8_t *)malloc(Memory.ROM_AllocSize);
    }
 
@@ -469,8 +526,13 @@ bool LoadROM(const char* filename)
       fseek(fp, 0, SEEK_SET);
       if (TotalFileSize <= Memory.ROM_AllocSize)
       {
-         fread(Memory.ROM, TotalFileSize, 1, fp);
+         size_t got = snes_fread_retry(fp, Memory.ROM, TotalFileSize);
          fclose(fp);
+         if (got != TotalFileSize)
+         {
+            printf("WARNING: short ROM read (%u/%u)\n", (unsigned)got, (unsigned)TotalFileSize);
+            return false;
+         }
       }
 #ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
       else if (TotalFileSize <= S9xGetMaxRomSize() + 512)
@@ -478,8 +540,8 @@ bool LoadROM(const char* filename)
          bool has_header = ((TotalFileSize & 0x7FF) == 512);
          size_t rom_bytes = has_header ? (TotalFileSize - 512) : TotalFileSize;
          size_t low_size = 0x200000;
-         if (low_size > Memory.ROM_AllocSize)
-            low_size = Memory.ROM_AllocSize & ~0xFFFFUL;
+         if (Memory.ROM_AllocSize > 0x10000 && (Memory.ROM_AllocSize - 0x10000) < low_size)
+            low_size = (Memory.ROM_AllocSize - 0x10000) & ~0xFFFFUL;
          size_t hi_bytes = (rom_bytes > low_size) ? (rom_bytes - low_size) : 0;
          size_t hi_alloc = (hi_bytes + 0xFFFFUL) & ~0xFFFFUL;
 
@@ -508,7 +570,7 @@ bool LoadROM(const char* filename)
             fseek(fp, 512, SEEK_SET);
          }
 
-         size_t read_low = fread(Memory.ROM, 1, low_size, fp);
+         size_t read_low = snes_fread_retry(fp, Memory.ROM, low_size);
          if (read_low != low_size)
          {
             printf("WARNING: short low read (%u/%u)\n", (unsigned)read_low, (unsigned)low_size);
@@ -534,7 +596,7 @@ bool LoadROM(const char* filename)
             size_t chunk = (remaining > ESP_HIMEM_BLKSZ) ? ESP_HIMEM_BLKSZ : remaining;
             if (chunk > 0)
             {
-               size_t got = fread(ptr, 1, chunk, fp);
+               size_t got = snes_fread_retry(fp, ptr, chunk);
                if (got != chunk)
                {
                   esp_himem_unmap(snes_himem_range, ptr, ESP_HIMEM_BLKSZ);

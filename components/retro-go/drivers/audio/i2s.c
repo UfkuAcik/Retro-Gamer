@@ -24,7 +24,7 @@
 // driver_submit (32000/50). Using a single large buffer risks blocking the call needlessly because
 // some apps submit more than once per cycle or there could be occasional jitter (early submission).
 #ifdef RG_TARGET_OLIMEX_FABGL
-#define DMA_BUFFER_COUNT 8
+#define DMA_BUFFER_COUNT 12
 #else
 #define DMA_BUFFER_COUNT 4
 #endif
@@ -75,7 +75,7 @@ static bool driver_init(int device, int sample_rate)
             .dma_buf_count = DMA_BUFFER_COUNT,
             .dma_buf_len = DMA_BUFFER_LEN,
             .use_apll = false, // Keep APLL dedicated to VGA I2S1
-            .tx_desc_auto_clear = true,
+            .tx_desc_auto_clear = false, // Internal DAC silence is 0x8000 (1.65V); zeroing slams to 0V!
         }, 0, NULL);
         if (ret == ESP_OK)
             ret = i2s_set_dac_mode(RG_AUDIO_USE_INT_DAC);
@@ -134,11 +134,23 @@ static bool driver_set_sample_rates(int sampleRate)
 
 static bool driver_deinit(void)
 {
+    if (state.device == 0)
+    {
+    #if RG_AUDIO_USE_INT_DAC
+        state_dac_silence(DMA_BUFFER_LEN * 2);
+    #endif
+    }
     i2s_driver_uninstall(I2S_NUM_0);
     if (state.device == 0)
     {
     #if RG_AUDIO_USE_INT_DAC
         i2s_set_dac_mode(I2S_DAC_CHANNEL_DISABLE);
+    #ifdef RG_TARGET_OLIMEX_FABGL
+        // Clamp GPIO25 LOW after DAC disable so line-out does not pick up noise
+        gpio_reset_pin(GPIO_NUM_25);
+        gpio_set_direction(GPIO_NUM_25, GPIO_MODE_OUTPUT);
+        gpio_set_level(GPIO_NUM_25, 0);
+    #endif
     #endif
     }
     else if (state.device == 1)
@@ -207,8 +219,9 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
         // Queue
         buffer[pos].left = left;
         buffer[pos].right = right;
+        pos++;
 
-        if (i == count - 1 || ++pos == RG_COUNT(buffer))
+        if (i == count - 1 || pos == RG_COUNT(buffer))
         {
             size_t written;
             if (i2s_write(I2S_NUM_0, (void *)buffer, pos * 4, &written, 1000) != ESP_OK)

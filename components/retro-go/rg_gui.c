@@ -1024,8 +1024,14 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
     rg_task_delay(80);
 #endif
 #if RG_INPUT_BT_GAMEPAD_ENABLE
-    rg_bt_status_t prev_bt = {0};
-    rg_bt_gamepad_get_status(&prev_bt);
+    static rg_bt_status_t bt_tmp;
+    struct { bool enabled, scanning, s0, s1; uint8_t count; } prev_bt = {0};
+    rg_bt_gamepad_get_status(&bt_tmp);
+    prev_bt.enabled = bt_tmp.enabled;
+    prev_bt.scanning = bt_tmp.scanning;
+    prev_bt.count = bt_tmp.connected_count;
+    prev_bt.s0 = bt_tmp.slots[0].connected;
+    prev_bt.s1 = bt_tmp.slots[1].connected;
 #endif
 
     while (event != RG_DIALOG_SELECT && event != RG_DIALOG_CANCEL)
@@ -1033,16 +1039,19 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
 #if RG_INPUT_BT_GAMEPAD_ENABLE
         if (shadow_options_count > 0)
         {
-            rg_bt_status_t cur_bt;
-            rg_bt_gamepad_get_status(&cur_bt);
-            bool bt_changed = (cur_bt.enabled != prev_bt.enabled ||
-                               cur_bt.scanning != prev_bt.scanning ||
-                               cur_bt.connected_count != prev_bt.connected_count ||
-                               cur_bt.slots[0].connected != prev_bt.slots[0].connected ||
-                               cur_bt.slots[1].connected != prev_bt.slots[1].connected);
+            rg_bt_gamepad_get_status(&bt_tmp);
+            bool bt_changed = (bt_tmp.enabled != prev_bt.enabled ||
+                               bt_tmp.scanning != prev_bt.scanning ||
+                               bt_tmp.connected_count != prev_bt.count ||
+                               bt_tmp.slots[0].connected != prev_bt.s0 ||
+                               bt_tmp.slots[1].connected != prev_bt.s1);
             if (bt_changed)
             {
-                prev_bt = cur_bt;
+                prev_bt.enabled = bt_tmp.enabled;
+                prev_bt.scanning = bt_tmp.scanning;
+                prev_bt.count = bt_tmp.connected_count;
+                prev_bt.s0 = bt_tmp.slots[0].connected;
+                prev_bt.s1 = bt_tmp.slots[1].connected;
                 for (size_t i = 0; i < options_count; i++)
                 {
                     if (options[i].update_cb)

@@ -3,6 +3,9 @@
 
 #include <stdlib.h>
 #include <string.h>
+#if defined(ESP_PLATFORM) && defined(RG_TARGET_OLIMEX_FABGL)
+#include <driver/gpio.h>
+#endif
 
 extern const rg_audio_driver_t rg_audio_driver_dummy;
 extern const rg_audio_driver_t rg_audio_driver_buzzer;
@@ -106,6 +109,16 @@ void rg_audio_init(int sampleRate)
             audio.driver->set_mute(audio.muted);
         if (audio.driver->set_volume)
             audio.driver->set_volume(audio.volume);
+
+    #if defined(ESP_PLATFORM) && defined(RG_TARGET_OLIMEX_FABGL)
+        // Clamp floating DAC1 pin LOW when using Dummy sink (Launcher) to eliminate buzz
+        if (audio.sink == &sinks[0])
+        {
+            gpio_reset_pin(GPIO_NUM_25);
+            gpio_set_direction(GPIO_NUM_25, GPIO_MODE_OUTPUT);
+            gpio_set_level(GPIO_NUM_25, 0);
+        }
+    #endif
 
         RG_LOGI("Audio ready. sink='%s', samplerate=%d, volume=%d\n",
             audio.sink->name, audio.sampleRate, audio.volume);
@@ -244,9 +257,15 @@ void rg_audio_set_sample_rate(int sampleRate)
     {
         if (ACQUIRE_DEVICE(1000))
         {
-            audio.driver->set_sample_rate(sampleRate);
-            audio.sampleRate = sampleRate;
-            RG_LOGI("Samplerate set to %d", audio.sampleRate);
+            if (audio.driver->set_sample_rate(sampleRate))
+            {
+                audio.sampleRate = sampleRate;
+                RG_LOGI("Samplerate set to %d", audio.sampleRate);
+            }
+            else
+            {
+                RG_LOGE("Failed to set samplerate to %d (keeping %d)", sampleRate, audio.sampleRate);
+            }
             RELEASE_DEVICE();
         }
     }

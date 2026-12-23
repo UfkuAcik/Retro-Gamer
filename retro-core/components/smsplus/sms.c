@@ -357,6 +357,9 @@ void mapper_8k_w(int address, int data)
 {
   int i;
 
+  if (!slot.rom || !slot.pages)
+    return;
+
   /* cartridge ROM page (8k) index */
   uint8 page = data % (slot.pages << 1);
 
@@ -406,6 +409,9 @@ void mapper_8k_w(int address, int data)
 void mapper_16k_w(int address, int data)
 {
   int i;
+
+  if (!slot.rom || !slot.pages)
+    return;
 
   /* cartridge ROM page (16k) index */
   uint8 page = data % slot.pages;

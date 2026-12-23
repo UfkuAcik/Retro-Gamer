@@ -36,6 +36,15 @@ typedef enum
     RG_DISPLAY_BACKLIGHT_MAX = 100,
 } display_backlight_t;
 
+typedef enum
+{
+    RG_CRT_OFF = 0,
+    RG_CRT_SCANLINES,
+    RG_CRT_WARM,
+    RG_CRT_GRILLE,
+    RG_CRT_COUNT,
+} rg_crt_mode_t;
+
 enum
 {
     RG_DISPLAY_WRITE_NOSYNC = (1 << 0),
@@ -48,6 +57,7 @@ typedef struct
     display_scaling_t scaling;
     display_filter_t filter;
     display_backlight_t backlight;
+    rg_crt_mode_t crt_mode;
     char *border_file;
     double custom_zoom;
     bool dithering;
@@ -129,6 +139,8 @@ void rg_display_set_custom_zoom(double factor);
 double rg_display_get_custom_zoom(void);
 void rg_display_set_dithering(bool enable);
 bool rg_display_get_dithering(void);
+void rg_display_set_crt_mode(rg_crt_mode_t mode);
+rg_crt_mode_t rg_display_get_crt_mode(void);
 
 #if RG_SCREEN_DRIVER == 2
 uint8_t **rg_vga_get_framebuffer(void);
@@ -136,6 +148,8 @@ void rg_vga_set_cursor(bool visible, int x, int y);
 void rg_vga_move_cursor_if_visible(int x, int y);
 bool rg_vga_get_cursor_visible(void);
 void rg_vga_dim_framebuffer(void);
+void rg_vga_set_crt_mode(int mode);
 #else
 static inline void rg_vga_move_cursor_if_visible(int x, int y) { (void)x; (void)y; }
+static inline void rg_vga_set_crt_mode(int mode) { (void)mode; }
 #endif

@@ -393,21 +393,61 @@ void W_Init(void)
 //
 int W_Read(void *dest, size_t size, size_t offset, wadfile_info_t *wad)
 {
+  if (size == 0)
+    return 0;
+
   if (offset >= wad->size)
   {
-    lprintf(LO_WARN, "W_Read: offset %d > %d\n", offset, wad->size);
+    lprintf(LO_WARN, "W_Read: offset %d > %d\n", (int)offset, (int)wad->size);
+    memset(dest, 0, size);
+    return -1;
   }
   else if (wad->data)
   {
-    memcpy(dest, wad->data + offset, size);
-    return size;
+    size_t avail = wad->size - offset;
+    size_t to_copy = (size <= avail) ? size : avail;
+    memcpy(dest, wad->data + offset, to_copy);
+    if (to_copy < size)
+      memset((byte *)dest + to_copy, 0, size - to_copy);
+    return (int)to_copy;
   }
   else if (wad->handle)
   {
-    fseek(wad->handle, offset, SEEK_SET);
-    fread(dest, size, 1, wad->handle);
-    return size;
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+      if (attempt >= 1)
+      {
+        clearerr(wad->handle);
+        if (attempt >= 2 && wad->name && wad->name[0])
+        {
+          FILE *reopened = fopen(wad->name, "rb");
+          if (reopened)
+          {
+            fclose(wad->handle);
+            wad->handle = reopened;
+          }
+        }
+      }
+
+      if (fseek(wad->handle, (long)offset, SEEK_SET) == 0)
+      {
+        size_t got = fread(dest, 1, size, wad->handle);
+        if (got == size)
+          return (int)size;
+        lprintf(LO_WARN, "W_Read: short read off=%u req=%u got=%u (try %d)\n",
+                (unsigned)offset, (unsigned)size, (unsigned)got, attempt + 1);
+      }
+      else
+      {
+        lprintf(LO_WARN, "W_Read: fseek failed off=%u req=%u (try %d)\n",
+                (unsigned)offset, (unsigned)size, attempt + 1);
+      }
+    }
+    clearerr(wad->handle);
+    memset(dest, 0, size);
+    return -1;
   }
+  memset(dest, 0, size);
   return -1;
 }
 
@@ -452,10 +492,13 @@ const void *W_CacheLumpNum(int lump)
 
   if (!l->ptr)
   {
+    int len = W_LumpLength(lump);
+    if (len <= 0)
+      return NULL;
     // Bypass caching if we have the WAD mapped in memory
     if (l->wadfile && l->wadfile->data)
       return l->wadfile->data + l->position;
-    W_ReadLump(Z_Malloc(W_LumpLength(lump), PU_STATIC, &l->ptr), lump);
+    W_ReadLump(Z_Malloc(len, PU_STATIC, &l->ptr), lump);
     l->locks = 0;
   }
 

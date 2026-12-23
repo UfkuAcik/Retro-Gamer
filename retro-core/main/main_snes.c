@@ -65,6 +65,8 @@ static const char *SNES_BUTTONS[] = {
 };
 
 #define AUDIO_LOW_PASS_RANGE ((60 * 65536) / 100)
+#define SNES_AUDIO_RATE      22050
+#define SNES_AUDIO_BUF_MAX   (SNES_AUDIO_RATE / 50 + 2)
 
 static rg_app_t *app;
 static rg_surface_t *updates[2];
@@ -73,12 +75,14 @@ static rg_audio_sample_t *audioBuffer;
 
 static bool apu_enabled = true;
 static bool lowpass_filter = false;
+static bool transparency_enabled = false;
 
 static int keymap_id = 0;
 static keymap_t keymap;
 
 static const char *SETTING_KEYMAP = "keymap";
 static const char *SETTING_APU_EMULATION = "apu";
+static const char *SETTING_TRANSPARENCY = "transp";
 // --- MAIN
 
 static void update_keymap(int id)
@@ -135,6 +139,20 @@ static rg_gui_event_t lowpass_filter_cb(rg_gui_option_t *option, rg_gui_event_t 
         lowpass_filter = !lowpass_filter;
 
     strcpy(option->value, lowpass_filter ? _("On") : _("Off"));
+
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t transparency_toggle_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT)
+    {
+        transparency_enabled = !transparency_enabled;
+        Settings.DisableTransparency = !transparency_enabled;
+        rg_settings_set_number(NS_APP, SETTING_TRANSPARENCY, transparency_enabled);
+    }
+
+    strcpy(option->value, transparency_enabled ? _("On") : _("Fast"));
 
     return RG_DIALOG_VOID;
 }
@@ -288,6 +306,7 @@ static void options_handler(rg_gui_option_t *dest)
 {
     *dest++ = (rg_gui_option_t){0, _("Audio enable"), "-", RG_DIALOG_FLAG_NORMAL, &apu_toggle_cb};
     *dest++ = (rg_gui_option_t){0, _("Audio filter"), "-", RG_DIALOG_FLAG_NORMAL, &lowpass_filter_cb};
+    *dest++ = (rg_gui_option_t){0, _("Color math"),   "-", RG_DIALOG_FLAG_NORMAL, &transparency_toggle_cb};
     *dest++ = (rg_gui_option_t){0, _("Controls"),     "-", RG_DIALOG_FLAG_NORMAL, &menu_keymap_cb};
     *dest++ = (rg_gui_option_t)RG_DIALOG_END;
 }
@@ -302,28 +321,40 @@ void snes_main(void)
         .event = &event_handler,
         .options = &options_handler,
     };
-    app = rg_system_reinit(AUDIO_SAMPLE_RATE, &handlers, NULL);
+    app = rg_system_reinit(SNES_AUDIO_RATE, &handlers, NULL);
 
     apu_enabled = rg_settings_get_number(NS_APP, SETTING_APU_EMULATION, 1);
+#ifdef RG_TARGET_OLIMEX_FABGL
+    transparency_enabled = rg_settings_get_number(NS_APP, SETTING_TRANSPARENCY, 0);
+#else
+    transparency_enabled = rg_settings_get_number(NS_APP, SETTING_TRANSPARENCY, 1);
+#endif
 
-    updates[0] = rg_surface_create(SNES_WIDTH, SNES_HEIGHT_EXTENDED, RG_PIXEL_565_LE, 0);
-    updates[0]->height = SNES_HEIGHT;
+    updates[0] = rg_surface_create(SNES_WIDTH, SNES_HEIGHT_EXTENDED, RG_PIXEL_565_LE, MEM_SLOW);
+    updates[1] = rg_surface_create(SNES_WIDTH, SNES_HEIGHT_EXTENDED, RG_PIXEL_565_LE, MEM_SLOW);
+    updates[0]->height = updates[1]->height = SNES_HEIGHT;
     currentUpdate = updates[0];
 
-    audioBuffer = (rg_audio_sample_t *)malloc(AUDIO_BUFFER_LENGTH * 4);
+    audioBuffer = (rg_audio_sample_t *)malloc(SNES_AUDIO_BUF_MAX * sizeof(rg_audio_sample_t));
 
     update_keymap(rg_settings_get_number(NS_APP, SETTING_KEYMAP, 0));
 
+#ifdef RG_TARGET_OLIMEX_FABGL
+    Settings.CyclesPercentage = 85;
+    Settings.H_Max = (SNES_CYCLES_PER_SCANLINE * Settings.CyclesPercentage) / 100;
+#else
     Settings.CyclesPercentage = 100;
     Settings.H_Max = SNES_CYCLES_PER_SCANLINE;
+#endif
     Settings.FrameTimePAL = 20000;
     Settings.FrameTimeNTSC = 16667;
     Settings.ControllerOption = SNES_JOYPAD;
     Settings.HBlankStart = (256 * Settings.H_Max) / SNES_HCOUNTER_MAX;
-    Settings.SoundPlaybackRate = AUDIO_SAMPLE_RATE;
-    Settings.SoundInputRate = AUDIO_SAMPLE_RATE;
-    Settings.DisableSoundEcho = false;
-    Settings.InterpolatedSound = true;
+    Settings.SoundPlaybackRate = SNES_AUDIO_RATE;
+    Settings.SoundInputRate = SNES_AUDIO_RATE;
+    Settings.DisableSoundEcho = true;
+    Settings.InterpolatedSound = false;
+    Settings.DisableTransparency = !transparency_enabled;
 
     if (!S9xInitDisplay())
         RG_PANIC("Display init failed!");
@@ -385,7 +416,13 @@ void snes_main(void)
     }
 
     rg_system_set_tick_rate(Memory.ROMFramesPerSecond);
-    app->frameskip = 3;
+    uint32_t audio_fps = (Memory.ROMFramesPerSecond == 50) ? 50 : 60;
+    uint32_t audio_rem = 0;
+#ifdef RG_TARGET_OLIMEX_FABGL
+    app->frameskip = 1;
+#else
+    app->frameskip = 0;
+#endif
 
 #ifndef RG_TARGET_OLIMEX_FABGL
     bool menuCancelled = false;
@@ -442,20 +479,24 @@ void snes_main(void)
         {
             slowFrame = !rg_display_sync(false);
             rg_display_submit(currentUpdate, 0);
+            currentUpdate = updates[currentUpdate == updates[0]];
         }
 
     #ifndef USE_BLARGG_APU
+        audio_rem += SNES_AUDIO_RATE;
+        size_t frame_samples = audio_rem / audio_fps;
+        audio_rem %= audio_fps;
         if (apu_enabled && lowpass_filter)
-            S9xMixSamplesLowPass((void *)audioBuffer, AUDIO_BUFFER_LENGTH << 1, AUDIO_LOW_PASS_RANGE);
+            S9xMixSamplesLowPass((void *)audioBuffer, frame_samples << 1, AUDIO_LOW_PASS_RANGE);
         else if (apu_enabled)
-            S9xMixSamples((void *)audioBuffer, AUDIO_BUFFER_LENGTH << 1);
+            S9xMixSamples((void *)audioBuffer, frame_samples << 1);
     #endif
 
         rg_system_tick(rg_system_timer() - startTime);
 
     #ifndef USE_BLARGG_APU
         if (apu_enabled)
-            rg_audio_submit(audioBuffer, AUDIO_BUFFER_LENGTH);
+            rg_audio_submit(audioBuffer, frame_samples);
     #endif
 
         if (skipFrames == 0)
@@ -463,8 +504,8 @@ void snes_main(void)
             int elapsed = rg_system_timer() - startTime;
             if (app->frameskip > 0)
                 skipFrames = app->frameskip;
-            else if (elapsed > app->frameTime + 1500) // Allow some jitter
-                skipFrames = 1; // (elapsed / frameTime)
+            else if (elapsed > app->frameTime + 1000)
+                skipFrames = RG_MIN(3, elapsed / app->frameTime);
             else if (drawFrame && slowFrame)
                 skipFrames = 1;
         }

@@ -27,6 +27,7 @@ static const char *SETTING_ROTATION = "DispRotation";
 static const char *SETTING_BORDER = "DispBorder";
 static const char *SETTING_CUSTOM_ZOOM = "DispCustomZoom";
 static const char *SETTING_DITHER = "DispDither";
+static const char *SETTING_CRT_MODE = "DispCrt";
 
 static void lcd_init(void);
 static void lcd_deinit(void);
@@ -449,6 +450,24 @@ bool rg_display_get_dithering(void)
     return config.dithering;
 }
 
+void rg_display_set_crt_mode(rg_crt_mode_t mode)
+{
+    if ((int)mode < 0 || mode >= RG_CRT_COUNT)
+        mode = RG_CRT_OFF;
+    config.crt_mode = mode;
+    rg_settings_set_number(NS_GLOBAL, SETTING_CRT_MODE, (int)config.crt_mode);
+#if RG_SCREEN_DRIVER == 2
+    rg_vga_set_crt_mode((int)config.crt_mode);
+#endif
+    memset(screen_line_checksum, 0, sizeof(screen_line_checksum));
+    rg_display_force_redraw();
+}
+
+rg_crt_mode_t rg_display_get_crt_mode(void)
+{
+    return config.crt_mode;
+}
+
 void rg_display_set_filter(display_filter_t filter)
 {
     config.filter = RG_MIN(RG_MAX(0, filter), RG_DISPLAY_FILTER_COUNT - 1);
@@ -653,7 +672,10 @@ void rg_display_init(void)
         .border_file = rg_settings_get_string(NS_APP, SETTING_BORDER, NULL),
         .custom_zoom = rg_settings_get_number(NS_APP, SETTING_CUSTOM_ZOOM, 1.0),
         .dithering = rg_settings_get_boolean(NS_GLOBAL, SETTING_DITHER, true),
+        .crt_mode = (rg_crt_mode_t)rg_settings_get_number(NS_GLOBAL, SETTING_CRT_MODE, RG_CRT_OFF),
     };
+    if ((int)config.crt_mode < 0 || config.crt_mode >= RG_CRT_COUNT)
+        config.crt_mode = RG_CRT_OFF;
 #if RG_SCREEN_DRIVER == 2
     vga_dither = config.dithering;
 #endif
@@ -668,6 +690,9 @@ void rg_display_init(void)
     display.screen.width -= display.screen.margins.left + display.screen.margins.right;
     display.screen.height -= display.screen.margins.top + display.screen.margins.bottom;
     lcd_init();
+#if RG_SCREEN_DRIVER == 2
+    rg_vga_set_crt_mode((int)config.crt_mode);
+#endif
     rg_display_clear(C_BLACK);
     rg_task_delay(80); // Wait for the screen be cleared before turning on the backlight (40ms doesn't seem to be enough...)
     lcd_set_backlight(config.backlight);

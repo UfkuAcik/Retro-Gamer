@@ -331,6 +331,7 @@ enum
     OSD_ROW_LOAD,
     OSD_ROW_SCALING,
     OSD_ROW_DITHER,
+    OSD_ROW_CRT,
     OSD_ROW_VOLUME,
     OSD_ROW_SPEED,
     OSD_ROW_MP_MODE,
@@ -347,6 +348,7 @@ static const char *s_osd_labels[OSD_ROW_COUNT] = {
     "Load State",
     "Scaling",
     "VGA Dither",
+    "CRT TV",
     "Volume",
     "Turbo / Speed",
     "2P Control",
@@ -354,6 +356,17 @@ static const char *s_osd_labels[OSD_ROW_COUNT] = {
     "Reset",
     "Main Menu",
 };
+
+static const char *crt_label(rg_crt_mode_t mode)
+{
+    switch (mode)
+    {
+        case RG_CRT_SCANLINES: return "Scanlines";
+        case RG_CRT_WARM:      return "CRT Warm";
+        case RG_CRT_GRILLE:    return "CRT Grille";
+        default:               return "Off";
+    }
+}
 
 // Interactive hit IDs beyond OSD_ROW_COUNT
 enum
@@ -394,19 +407,19 @@ static void draw_game_osd(rg_ui_canvas_t *c, const rg_ui_theme_t *t, const rg_ap
     snprintf(perf, sizeof(perf), "%dFPS %.1fM", (int)roundf(stats.totalFPS), stats.freeMemoryExt / (1024.0f * 1024.0f));
     rg_ui_draw_text_micro(c, 222, 7, 61, perf, t->text_sec, RG_UI_ALIGN_RIGHT);
 
-    // Left menu rows (x=5..164, y=22..189, 12 * 14px = 168px)
+    // Left menu rows (x=5..164, y=22..190, 13 * 13px = 169px)
     bool slot_used = states && states->slots[active_slot].is_used;
     for (int i = 0; i < OSD_ROW_COUNT; ++i)
     {
-        int ry = 22 + i * 14;
+        int ry = 22 + i * 13;
         bool is_sel = (i == sel);
         bool is_hov = (i == hover);
         bool disabled = (i == OSD_ROW_LOAD && !slot_used) || (i == OSD_ROW_EMU_OPTS && !has_emu_opts);
 
         uint16_t fill = is_sel ? t->bg_sel : (is_hov ? t->bg_hover : t->bg_card);
-        rg_ui_fill_rect(c, 5, ry, 159, 13, fill);
+        rg_ui_fill_rect(c, 5, ry, 159, 12, fill);
         if (is_sel)
-            rg_ui_fill_rect(c, 5, ry + 1, 2, 11, t->accent);
+            rg_ui_fill_rect(c, 5, ry + 1, 2, 10, t->accent);
 
         uint16_t fg = disabled ? t->text_muted : (is_sel ? t->text_pri : t->text_sec);
         if (i == OSD_ROW_QUIT && !disabled)
@@ -418,7 +431,7 @@ static void draw_game_osd(rg_ui_canvas_t *c, const rg_ui_theme_t *t, const rg_ap
         else
             snprintf(label_buf, sizeof(label_buf), "%s", s_osd_labels[i]);
 
-        rg_ui_draw_text(c, 10, ry + 3, 94, label_buf, fg, RG_UI_ALIGN_LEFT);
+        rg_ui_draw_text(c, 10, ry + 2, 94, label_buf, fg, RG_UI_ALIGN_LEFT);
 
         // Right value column (x=100..161)
         char val[20] = "";
@@ -434,6 +447,10 @@ static void draw_game_osd(rg_ui_canvas_t *c, const rg_ui_theme_t *t, const rg_ap
             case OSD_ROW_DITHER:
                 snprintf(val, sizeof(val), "%s", rg_display_get_dithering() ? "On" : "Off");
                 vfg = rg_display_get_dithering() ? t->ok : t->text_muted;
+                break;
+            case OSD_ROW_CRT:
+                snprintf(val, sizeof(val), "%s", crt_label(rg_display_get_crt_mode()));
+                vfg = (rg_display_get_crt_mode() != RG_CRT_OFF) ? t->ok : t->text_muted;
                 break;
             case OSD_ROW_VOLUME:
             {
@@ -462,7 +479,7 @@ static void draw_game_osd(rg_ui_canvas_t *c, const rg_ui_theme_t *t, const rg_ap
                 break;
         }
         if (val[0])
-            rg_ui_draw_text(c, 100, ry + 3, 61, val, vfg, RG_UI_ALIGN_RIGHT);
+            rg_ui_draw_text(c, 100, ry + 2, 61, val, vfg, RG_UI_ALIGN_RIGHT);
     }
 
     // Vertical divider
@@ -557,6 +574,13 @@ static bool adjust_row(int row, int dir, int *active_slot, bool *hard_reset, boo
             rg_display_set_dithering(!rg_display_get_dithering());
             *need_redim = true;
             return true;
+        case OSD_ROW_CRT:
+        {
+            int m = ((int)rg_display_get_crt_mode() + dir + RG_CRT_COUNT) % RG_CRT_COUNT;
+            rg_display_set_crt_mode((rg_crt_mode_t)m);
+            *need_redim = true;
+            return true;
+        }
         case OSD_ROW_VOLUME:
         {
             int v = rg_audio_get_volume() + dir * 5;
@@ -711,8 +735,8 @@ void rg_osd_fabgl_game_menu(void)
             int ly = m.y - OSD_Y;
 
             int new_hover = -1;
-            if (pt_in(lx, ly, 5, 22, 159, OSD_ROW_COUNT * 14))
-                new_hover = (ly - 22) / 14;
+            if (pt_in(lx, ly, 5, 22, 159, OSD_ROW_COUNT * 13))
+                new_hover = (ly - 22) / 13;
             else
             {
                 for (int s = 0; s < 4; ++s)
@@ -771,8 +795,9 @@ void rg_osd_fabgl_game_menu(void)
                 break;
             }
             else if (action_id == OSD_ROW_SLOT || action_id == OSD_ROW_SCALING ||
-                     action_id == OSD_ROW_DITHER || action_id == OSD_ROW_VOLUME ||
-                     action_id == OSD_ROW_SPEED || action_id == OSD_ROW_MP_MODE)
+                     action_id == OSD_ROW_DITHER || action_id == OSD_ROW_CRT ||
+                     action_id == OSD_ROW_VOLUME || action_id == OSD_ROW_SPEED ||
+                     action_id == OSD_ROW_MP_MODE)
             {
                 adjust_row(action_id, 1, &active_slot, &hard_reset, &need_redim, toast, sizeof(toast), &toast_until);
                 dirty = true;
@@ -820,13 +845,14 @@ void rg_osd_fabgl_game_menu(void)
             }
             else if (action_id == OSD_ROW_EMU_OPTS && has_emu_opts)
             {
-                rg_gui_option_t emu_opts[16] = {
-                    {0, "No Options", NULL, RG_DIALOG_FLAG_MESSAGE, NULL},
-                    RG_DIALOG_END,
-                };
+                static rg_gui_option_t emu_opts[16];
+                emu_opts[0] = (rg_gui_option_t){0, "No Options", NULL, RG_DIALOG_FLAG_MESSAGE, NULL};
+                emu_opts[1] = (rg_gui_option_t)RG_DIALOG_END;
                 app->handlers.options(emu_opts);
-                rg_gui_dialog("Emulator Options", emu_opts, 0);
+                intptr_t dlg_res = rg_gui_dialog("Emulator Options", emu_opts, 0);
                 rg_settings_commit();
+                if (dlg_res == 0x7D00)
+                    break;
                 rg_display_force_redraw();
                 need_redim = true;
                 dirty = true;

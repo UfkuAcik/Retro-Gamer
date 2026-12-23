@@ -243,13 +243,18 @@ static INLINE void WRITE_4PIXELS16(int32_t Offset, uint8_t* Pixels, uint16_t* Sc
 		: /* clobber */ "memory"
 	);
 #else
+   uint32_t pix4;
+   memcpy(&pix4, Pixels, 4);
+   if (!pix4)
+      return;
+
    uint8_t  Pixel, N;
    uint16_t* Screen = (uint16_t*) GFX.S + Offset;
    uint8_t*  Depth = GFX.DB + Offset;
 
    for (N = 0; N < 4; N++)
    {
-      if (GFX.Z1 > Depth [N] && (Pixel = Pixels[N]))
+      if ((Pixel = Pixels[N]) && GFX.Z1 > Depth [N])
       {
          Screen [N] = ScreenColors [Pixel];
          Depth [N] = GFX.Z2;
@@ -330,13 +335,18 @@ static INLINE void WRITE_4PIXELS16_FLIPPED(int32_t Offset, uint8_t* Pixels, uint
 		: /* clobber */ "memory"
 	);
 #else
+   uint32_t pix4;
+   memcpy(&pix4, Pixels, 4);
+   if (!pix4)
+      return;
+
    uint8_t  Pixel, N;
    uint16_t* Screen = (uint16_t*) GFX.S + Offset;
    uint8_t*  Depth = GFX.DB + Offset;
 
    for (N = 0; N < 4; N++)
    {
-      if (GFX.Z1 > Depth [N] && (Pixel = Pixels[3 - N]))
+      if ((Pixel = Pixels[3 - N]) && GFX.Z1 > Depth [N])
       {
          Screen [N] = ScreenColors [Pixel];
          Depth [N] = GFX.Z2;

@@ -44,14 +44,20 @@ static uint8_t *vga_rows[RG_SCREEN_HEIGHT];
 static uint8_t *vga_hblank_tail;
 static uint8_t *vga_hblank_full;
 static uint8_t *vga_hblank_vsync;
+static uint8_t *vga_black_line;
 static lldesc_t *vga_descs;
 static bool vga_ready = false;
 static bool vga_dither = true;
+static volatile int vga_crt_mode = RG_CRT_OFF;
 
 // RGB565_BE -> RGB222 LUTs: rows 0..3 = 2x2 Bayer phases, row 4 = rounded (dither off)
 static uint8_t vga_lut_r[5][32];
 static uint8_t vga_lut_g[5][64];
 static uint8_t vga_lut_b[5][32];
+// Gamma-boosted / warm CRT LUTs (compensate 50% darkening from black scanlines; 640 B total)
+static uint8_t vga_lut_crt_r[5][32];
+static uint8_t vga_lut_crt_g[5][64];
+static uint8_t vga_lut_crt_b[5][32];
 
 static int win_left, win_top, win_width, win_height, win_x, win_y;
 
@@ -95,12 +101,30 @@ static void vga_build_luts(void)
             if (q > 3) q = 3;
             vga_lut_r[p][v] = (uint8_t)(q | VGA_SYNC_NONE);
             vga_lut_b[p][v] = (uint8_t)(q << 4);
+
+            // Warm CRT gamma lift (stronger on red/midtones, subtle on blue)
+            int vr = (v > 0) ? (v + 3 + ((31 - v) * v) / 140) : 0;
+            if (vr > 31) vr = 31;
+            int vb = (v > 0) ? (v + 1 + ((31 - v) * v) / 220) : 0;
+            if (vb > 31) vb = 31;
+            int qr = (vr * 3 + t5) / 31;
+            int qb = (vb * 3 + t5) / 31;
+            if (qr > 3) qr = 3;
+            if (qb > 3) qb = 3;
+            vga_lut_crt_r[p][v] = (uint8_t)(qr | VGA_SYNC_NONE);
+            vga_lut_crt_b[p][v] = (uint8_t)(qb << 4);
         }
         for (int v = 0; v < 64; ++v)
         {
             int q = (v * 3 + t6) / 63;
             if (q > 3) q = 3;
             vga_lut_g[p][v] = (uint8_t)(q << 2);
+
+            int vg = (v > 0) ? (v + 4 + ((63 - v) * v) / 280) : 0;
+            if (vg > 63) vg = 63;
+            int qg = (vg * 3 + t6) / 63;
+            if (qg > 3) qg = 3;
+            vga_lut_crt_g[p][v] = (uint8_t)(qg << 2);
         }
     }
 }
@@ -266,6 +290,23 @@ void rg_vga_dim_framebuffer(void)
         xSemaphoreGive(vga_fb_lock);
 }
 
+void rg_vga_set_crt_mode(int mode)
+{
+    if (mode < RG_CRT_OFF || mode >= RG_CRT_COUNT)
+        mode = RG_CRT_OFF;
+
+    vga_crt_mode = mode;
+    if (!vga_ready || !vga_descs || !vga_black_line)
+        return;
+
+    bool scanlines = (mode != RG_CRT_OFF);
+    for (int y = 0; y < RG_SCREEN_HEIGHT; ++y)
+    {
+        // Odd DoubleScan line descriptor: swap between active row and black scanline (0% CPU)
+        vga_descs[y * 4 + 2].buf = scanlines ? vga_black_line : vga_rows[y];
+    }
+}
+
 static void lcd_init(void)
 {
     if (!vga_fb_lock)
@@ -284,8 +325,11 @@ static void lcd_init(void)
     vga_hblank_tail  = heap_caps_malloc(VGA_H_BLANK_TAIL, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     vga_hblank_full  = heap_caps_malloc(VGA_H_TOTAL, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     vga_hblank_vsync = heap_caps_malloc(VGA_H_TOTAL, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    vga_black_line   = heap_caps_malloc(RG_SCREEN_WIDTH, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     vga_descs        = heap_caps_malloc(VGA_DMA_DESC_COUNT * sizeof(lldesc_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    RG_ASSERT(vga_hblank_tail && vga_hblank_full && vga_hblank_vsync && vga_descs, "Failed to allocate VGA DMA buffers");
+    RG_ASSERT(vga_hblank_tail && vga_hblank_full && vga_hblank_vsync && vga_black_line && vga_descs,
+              "Failed to allocate VGA DMA buffers");
+    memset(vga_black_line, VGA_SYNC_NONE, RG_SCREEN_WIDTH);
 
     for (int x = 0; x < VGA_H_BLANK_TAIL; ++x)
     {
@@ -410,6 +454,7 @@ static void lcd_deinit(void)
     periph_module_disable(PERIPH_I2S1_MODULE);
 
     free(vga_descs);
+    free(vga_black_line);
     free(vga_hblank_vsync);
     free(vga_hblank_full);
     free(vga_hblank_tail);
@@ -476,43 +521,113 @@ static inline void lcd_send_buffer(uint16_t *buffer, size_t length)
             int start = (px0 < 0) ? -px0 : 0;
             int end = (px0 + span > RG_SCREEN_WIDTH) ? (RG_SCREEN_WIDTH - px0) : span;
             uint8_t *dst_row = vga_rows[py];
+            int crt = vga_crt_mode;
+            bool warm_lut = (crt == RG_CRT_WARM || crt == RG_CRT_GRILLE);
+            bool grille = (crt == RG_CRT_GRILLE);
 
             if (vga_dither)
             {
                 int row_phase = (py & 1) << 1;
-                const uint8_t *rl[2] = {vga_lut_r[row_phase], vga_lut_r[row_phase | 1]};
-                const uint8_t *gl[2] = {vga_lut_g[row_phase], vga_lut_g[row_phase | 1]};
-                const uint8_t *bl[2] = {vga_lut_b[row_phase], vga_lut_b[row_phase | 1]};
+                const uint8_t *rl[2] = {
+                    warm_lut ? vga_lut_crt_r[row_phase] : vga_lut_r[row_phase],
+                    warm_lut ? vga_lut_crt_r[row_phase | 1] : vga_lut_r[row_phase | 1]
+                };
+                const uint8_t *gl[2] = {
+                    warm_lut ? vga_lut_crt_g[row_phase] : vga_lut_g[row_phase],
+                    warm_lut ? vga_lut_crt_g[row_phase | 1] : vga_lut_g[row_phase | 1]
+                };
+                const uint8_t *bl[2] = {
+                    warm_lut ? vga_lut_crt_b[row_phase] : vga_lut_b[row_phase],
+                    warm_lut ? vga_lut_crt_b[row_phase | 1] : vga_lut_b[row_phase | 1]
+                };
 
-                for (int i = start; i < end; ++i)
+                if (grille)
                 {
-                    int px = px0 + i;
-                    int p = px & 1;
-                    uint16_t c = src[i];
-                    uint8_t lo = c & 0xFF;
-                    uint8_t hi = c >> 8;
-                    uint8_t r5 = lo >> 3;
-                    uint8_t g6 = ((lo & 7) << 3) | (hi >> 5);
-                    uint8_t b5 = hi & 31;
-                    dst_row[VGA_PIX_IDX(px)] = rl[p][r5] | gl[p][g6] | bl[p][b5];
+                    int c3 = (px0 + start) % 3;
+                    for (int i = start; i < end; ++i)
+                    {
+                        int px = px0 + i;
+                        int p = px & 1;
+                        uint16_t c = src[i];
+                        uint8_t lo = c & 0xFF;
+                        uint8_t hi = c >> 8;
+                        uint8_t r5 = lo >> 3;
+                        uint8_t g6 = ((lo & 7) << 3) | (hi >> 5);
+                        uint8_t b5 = hi & 31;
+                        uint8_t out = rl[p][r5] | gl[p][g6] | bl[p][b5];
+                        uint8_t rgb = out & 0x3F;
+                        if (rgb)
+                        {
+                            // Subtle RGB aperture-grille phosphor bias without crushing darks
+                            if (c3 == 0 && (rgb & 0x03) < 3 && r5 > 3) rgb += 0x01;
+                            else if (c3 == 1 && (rgb & 0x0C) < 0x0C && g6 > 6) rgb += 0x04;
+                            else if (c3 == 2 && (rgb & 0x30) < 0x30 && b5 > 3) rgb += 0x10;
+                            out = (uint8_t)(VGA_SYNC_NONE | rgb);
+                        }
+                        dst_row[VGA_PIX_IDX(px)] = out;
+                        if (++c3 == 3) c3 = 0;
+                    }
+                }
+                else
+                {
+                    for (int i = start; i < end; ++i)
+                    {
+                        int px = px0 + i;
+                        int p = px & 1;
+                        uint16_t c = src[i];
+                        uint8_t lo = c & 0xFF;
+                        uint8_t hi = c >> 8;
+                        uint8_t r5 = lo >> 3;
+                        uint8_t g6 = ((lo & 7) << 3) | (hi >> 5);
+                        uint8_t b5 = hi & 31;
+                        dst_row[VGA_PIX_IDX(px)] = rl[p][r5] | gl[p][g6] | bl[p][b5];
+                    }
                 }
             }
             else
             {
-                const uint8_t *rl = vga_lut_r[4];
-                const uint8_t *gl = vga_lut_g[4];
-                const uint8_t *bl = vga_lut_b[4];
+                const uint8_t *rl = warm_lut ? vga_lut_crt_r[4] : vga_lut_r[4];
+                const uint8_t *gl = warm_lut ? vga_lut_crt_g[4] : vga_lut_g[4];
+                const uint8_t *bl = warm_lut ? vga_lut_crt_b[4] : vga_lut_b[4];
 
-                for (int i = start; i < end; ++i)
+                if (grille)
                 {
-                    int px = px0 + i;
-                    uint16_t c = src[i];
-                    uint8_t lo = c & 0xFF;
-                    uint8_t hi = c >> 8;
-                    uint8_t r5 = lo >> 3;
-                    uint8_t g6 = ((lo & 7) << 3) | (hi >> 5);
-                    uint8_t b5 = hi & 31;
-                    dst_row[VGA_PIX_IDX(px)] = rl[r5] | gl[g6] | bl[b5];
+                    int c3 = (px0 + start) % 3;
+                    for (int i = start; i < end; ++i)
+                    {
+                        int px = px0 + i;
+                        uint16_t c = src[i];
+                        uint8_t lo = c & 0xFF;
+                        uint8_t hi = c >> 8;
+                        uint8_t r5 = lo >> 3;
+                        uint8_t g6 = ((lo & 7) << 3) | (hi >> 5);
+                        uint8_t b5 = hi & 31;
+                        uint8_t out = rl[r5] | gl[g6] | bl[b5];
+                        uint8_t rgb = out & 0x3F;
+                        if (rgb)
+                        {
+                            if (c3 == 0 && (rgb & 0x03) < 3 && r5 > 3) rgb += 0x01;
+                            else if (c3 == 1 && (rgb & 0x0C) < 0x0C && g6 > 6) rgb += 0x04;
+                            else if (c3 == 2 && (rgb & 0x30) < 0x30 && b5 > 3) rgb += 0x10;
+                            out = (uint8_t)(VGA_SYNC_NONE | rgb);
+                        }
+                        dst_row[VGA_PIX_IDX(px)] = out;
+                        if (++c3 == 3) c3 = 0;
+                    }
+                }
+                else
+                {
+                    for (int i = start; i < end; ++i)
+                    {
+                        int px = px0 + i;
+                        uint16_t c = src[i];
+                        uint8_t lo = c & 0xFF;
+                        uint8_t hi = c >> 8;
+                        uint8_t r5 = lo >> 3;
+                        uint8_t g6 = ((lo & 7) << 3) | (hi >> 5);
+                        uint8_t b5 = hi & 31;
+                        dst_row[VGA_PIX_IDX(px)] = rl[r5] | gl[g6] | bl[b5];
+                    }
                 }
             }
         }
