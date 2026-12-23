@@ -211,7 +211,11 @@ extern "C" void lynx_main(void)
 
     if (lynx->mFileType == HANDY_FILETYPE_ILLEGAL)
     {
-        RG_PANIC("ROM loading failed!");
+        delete lynx;
+        lynx = NULL;
+        rg_gui_alert("ROM Load Error", "Unsupported or invalid Lynx ROM.\nReturning to Launcher.");
+        rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+        return;
     }
 
     gPrimaryFrameBuffer = (UBYTE*)currentUpdate->data;
@@ -266,10 +270,12 @@ extern "C" void lynx_main(void)
         }
 
         // The Lynx has a variable tick rate, I don't know of a better way to guess than from audio stream
-        rg_system_set_tick_rate(AUDIO_SAMPLE_RATE / (gAudioBufferPointer / 2));
+        size_t audioFrames = gAudioBufferPointer / 2;
+        rg_system_set_tick_rate(audioFrames > 0 ? (AUDIO_SAMPLE_RATE / audioFrames) : 60);
         rg_system_tick(rg_system_timer() - startTime);
 
-        rg_audio_submit((const rg_audio_frame_t *)gAudioBuffer, gAudioBufferPointer / 2);
+        if (audioFrames > 0)
+            rg_audio_submit((const rg_audio_frame_t *)gAudioBuffer, audioFrames);
 
         // See if we need to skip a frame to keep up
         if (skipFrames == 0)

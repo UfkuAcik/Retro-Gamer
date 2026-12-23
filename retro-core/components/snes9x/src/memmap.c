@@ -15,6 +15,10 @@
 #include "apu.h"
 #include "dsp.h"
 #include "srtc.h"
+#include <sdkconfig.h>
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+#include "esp32/himem.h"
+#endif
 
 #ifdef __W32_HEAP
 #include <malloc.h>
@@ -30,6 +34,213 @@
 #define MAP_RONLY_SRAM_OR_NONE (Memory.SRAMSize == 0 ? (uint8_t*) MAP_NONE : (uint8_t*) MAP_RONLY_SRAM)
 
 static uint8_t *bytes0x2000; //  [0x2000];
+
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+#define SNES_HIMEM_SLOTS 8
+static esp_himem_handle_t snes_himem_handle = NULL;
+static esp_himem_rangehandle_t snes_himem_range = NULL;
+static size_t snes_himem_size = 0;
+static uint32_t snes_himem_pages = 0;
+static uint32_t snes_himem_tag[SNES_HIMEM_SLOTS];
+static uint8_t *snes_himem_ptr[SNES_HIMEM_SLOTS];
+
+static void snes_himem_unmap_slot(int slot)
+{
+   if (snes_himem_ptr[slot] != NULL)
+   {
+      esp_himem_unmap(snes_himem_range, snes_himem_ptr[slot], ESP_HIMEM_BLKSZ);
+      snes_himem_ptr[slot] = NULL;
+      snes_himem_tag[slot] = 0xFFFFFFFFU;
+   }
+}
+
+static void snes_himem_evict_page(uint32_t page, int keep_a, int keep_b)
+{
+   for (int s = 0; s < SNES_HIMEM_SLOTS; ++s)
+   {
+      if (s != keep_a && s != keep_b && snes_himem_tag[s] == page)
+         snes_himem_unmap_slot(s);
+   }
+}
+
+static uint8_t *snes_himem_map_slot(int slot, uint32_t page)
+{
+   if (snes_himem_tag[slot] == page && snes_himem_ptr[slot] != NULL)
+      return snes_himem_ptr[slot];
+   if (page >= snes_himem_pages)
+      return NULL;
+   snes_himem_unmap_slot(slot);
+   void *ptr = NULL;
+   if (esp_himem_map(snes_himem_handle, snes_himem_range,
+                     (size_t)page * ESP_HIMEM_BLKSZ,
+                     (size_t)slot * ESP_HIMEM_BLKSZ,
+                     ESP_HIMEM_BLKSZ, 0, &ptr) != ESP_OK || !ptr)
+   {
+      return NULL;
+   }
+   snes_himem_ptr[slot] = (uint8_t *)ptr;
+   snes_himem_tag[slot] = page;
+   return snes_himem_ptr[slot];
+}
+
+static uint8_t *snes_himem_map_pair(int base_slot, uint32_t even_page)
+{
+   if (snes_himem_tag[base_slot] == even_page &&
+       snes_himem_tag[base_slot + 1] == even_page + 1 &&
+       snes_himem_ptr[base_slot] != NULL)
+   {
+      return snes_himem_ptr[base_slot];
+   }
+   snes_himem_evict_page(even_page, base_slot, base_slot + 1);
+   snes_himem_evict_page(even_page + 1, base_slot, base_slot + 1);
+   snes_himem_unmap_slot(base_slot);
+   snes_himem_unmap_slot(base_slot + 1);
+   if (!snes_himem_map_slot(base_slot, even_page))
+      return NULL;
+   if (even_page + 1 < snes_himem_pages && !snes_himem_map_slot(base_slot + 1, even_page + 1))
+      return NULL;
+   return snes_himem_ptr[base_slot];
+}
+
+static uint8_t *snes_himem_get_data_page(uint32_t page)
+{
+   for (int s = 0; s < 4; ++s)
+   {
+      if (snes_himem_tag[s] == page && snes_himem_ptr[s] != NULL)
+         return snes_himem_ptr[s];
+   }
+   return snes_himem_map_slot(4 + (int)(page & 3), page);
+}
+
+static void snes_himem_free(void)
+{
+   if (snes_himem_range)
+   {
+      for (int s = 0; s < SNES_HIMEM_SLOTS; ++s)
+         snes_himem_unmap_slot(s);
+      esp_himem_free_map_range(snes_himem_range);
+      snes_himem_range = NULL;
+   }
+   if (snes_himem_handle)
+   {
+      esp_himem_free(snes_himem_handle);
+      snes_himem_handle = NULL;
+   }
+   snes_himem_size = 0;
+   snes_himem_pages = 0;
+   for (int s = 0; s < SNES_HIMEM_SLOTS; ++s)
+   {
+      snes_himem_tag[s] = 0xFFFFFFFFU;
+      snes_himem_ptr[s] = NULL;
+   }
+   free(Memory.HimemBase);
+   Memory.HimemBase = NULL;
+}
+
+uint8_t S9xHimemRead8(int32_t block, uint32_t Address)
+{
+   if (!snes_himem_handle || !Memory.HimemBase)
+      return OpenBus;
+   uint32_t rom_addr = (uint32_t)(Memory.HimemBase[block] + (int32_t)(Address & 0xffff));
+   if (rom_addr < (uint32_t)Memory.ROM_LowSize)
+      return Memory.ROM[rom_addr];
+   uint32_t hi_off = rom_addr - (uint32_t)Memory.ROM_LowSize;
+   if (hi_off >= snes_himem_size)
+      return OpenBus;
+   uint8_t *p = snes_himem_get_data_page(hi_off >> 15);
+   return p ? p[hi_off & 0x7fff] : OpenBus;
+}
+
+uint16_t S9xHimemRead16(int32_t block, uint32_t Address)
+{
+   if (!snes_himem_handle || !Memory.HimemBase)
+      return OpenBus | (OpenBus << 8);
+   uint32_t rom_addr = (uint32_t)(Memory.HimemBase[block] + (int32_t)(Address & 0xffff));
+   if (rom_addr + 1 < (uint32_t)Memory.ROM_LowSize)
+      return *(uint16_t *)(Memory.ROM + rom_addr);
+   if (rom_addr < (uint32_t)Memory.ROM_LowSize)
+      return S9xHimemRead8(block, Address) | (S9xHimemRead8(block, Address + 1) << 8);
+   uint32_t hi_off = rom_addr - (uint32_t)Memory.ROM_LowSize;
+   if (hi_off + 1 >= snes_himem_size)
+      return OpenBus | (OpenBus << 8);
+   uint8_t *p = snes_himem_get_data_page(hi_off >> 15);
+   return p ? *(uint16_t *)(p + (hi_off & 0x7fff)) : (OpenBus | (OpenBus << 8));
+}
+
+uint8_t *S9xHimemMapCodeBank(int32_t block, uint32_t Address)
+{
+   if (!snes_himem_handle || !Memory.HimemBase)
+      return NULL;
+   uint32_t rom_addr = (uint32_t)(Memory.HimemBase[block] + (int32_t)(Address & 0xffff));
+   if (rom_addr < (uint32_t)Memory.ROM_LowSize)
+      return Memory.ROM + Memory.HimemBase[block];
+   uint32_t hi_off = rom_addr - (uint32_t)Memory.ROM_LowSize;
+   if (hi_off >= snes_himem_size)
+      return NULL;
+   uint32_t even_page = (hi_off >> 15) & ~1U;
+   uint8_t *base = snes_himem_map_pair(0, even_page);
+   if (!base)
+      return NULL;
+   return base + (Memory.HimemBase[block] - (int32_t)(Memory.ROM_LowSize + (even_page << 15)));
+}
+
+uint8_t *S9xHimemMapDmaBank(int32_t block, uint32_t Address)
+{
+   if (!snes_himem_handle || !Memory.HimemBase)
+      return NULL;
+   uint32_t rom_addr = (uint32_t)(Memory.HimemBase[block] + (int32_t)(Address & 0xffff));
+   if (rom_addr < (uint32_t)Memory.ROM_LowSize)
+      return Memory.ROM + Memory.HimemBase[block];
+   uint32_t hi_off = rom_addr - (uint32_t)Memory.ROM_LowSize;
+   if (hi_off >= snes_himem_size)
+      return NULL;
+   uint32_t even_page = (hi_off >> 15) & ~1U;
+   uint8_t *base;
+   if (snes_himem_tag[0] == even_page && snes_himem_tag[1] == even_page + 1 && snes_himem_ptr[0] != NULL)
+      base = snes_himem_ptr[0];
+   else
+      base = snes_himem_map_pair(2, even_page);
+   if (!base)
+      return NULL;
+   return base + (Memory.HimemBase[block] - (int32_t)(Memory.ROM_LowSize + (even_page << 15)));
+}
+
+uint8_t *S9xHimemGetDataPtr(int32_t block, uint32_t Address)
+{
+   if (!snes_himem_handle || !Memory.HimemBase)
+      return NULL;
+   uint32_t rom_addr = (uint32_t)(Memory.HimemBase[block] + (int32_t)(Address & 0xffff));
+   if (rom_addr < (uint32_t)Memory.ROM_LowSize)
+      return Memory.ROM + rom_addr;
+   uint32_t hi_off = rom_addr - (uint32_t)Memory.ROM_LowSize;
+   if (hi_off >= snes_himem_size)
+      return NULL;
+   uint8_t *p = snes_himem_get_data_page(hi_off >> 15);
+   return p ? (p + (hi_off & 0x7fff)) : NULL;
+}
+#else
+uint8_t S9xHimemRead8(int32_t block, uint32_t Address) { (void)block; (void)Address; return OpenBus; }
+uint16_t S9xHimemRead16(int32_t block, uint32_t Address) { (void)block; (void)Address; return OpenBus | (OpenBus << 8); }
+uint8_t *S9xHimemMapCodeBank(int32_t block, uint32_t Address) { (void)block; (void)Address; return NULL; }
+uint8_t *S9xHimemMapDmaBank(int32_t block, uint32_t Address) { (void)block; (void)Address; return NULL; }
+uint8_t *S9xHimemGetDataPtr(int32_t block, uint32_t Address) { (void)block; (void)Address; return NULL; }
+#endif
+
+size_t S9xGetMaxRomSize(void)
+{
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+   size_t max_hi = esp_himem_get_phys_size();
+   size_t low_cap = 0x200000;
+   if (Memory.ROM_AllocSize > 0 && Memory.ROM_AllocSize < low_cap)
+      low_cap = Memory.ROM_AllocSize & ~0xFFFFUL;
+   size_t total = low_cap + max_hi;
+   if (total > 0x600000)
+      total = 0x600000;
+   if (total > Memory.ROM_AllocSize)
+      return total;
+#endif
+   return Memory.ROM_AllocSize;
+}
 
 static bool AllASCII(const uint8_t* b, int32_t size)
 {
@@ -151,10 +362,19 @@ bool S9xInitMemory(void)
    IPPU.TileCached = (uint8_t*) calloc(MAX_2BIT_TILES, 1);
 
    bytes0x2000 = (uint8_t *)malloc(0x2000);
+   Memory.ROM_LowSize = 0;
+   Memory.HimemBase = NULL;
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+   for (int s = 0; s < SNES_HIMEM_SLOTS; ++s)
+   {
+      snes_himem_tag[s] = 0xFFFFFFFFU;
+      snes_himem_ptr[s] = NULL;
+   }
+#endif
 
    // Try to find the biggest (commercial) ROM size that can fit in our available memory.
    // const size_t AllocSizes[] = {0x600000, 0x400000, 0x300000, 0x280000, 0x200000, 0x100000, 0x80000, 0};
-   const size_t AllocSizes[] = {0x600000, 0x400000, 0x200000, 0x80000, 0};
+   const size_t AllocSizes[] = {0x600000, 0x400000, 0x300000, 0x280000, 0x200000, 0x100000, 0x80000, 0};
    for (const size_t *size = AllocSizes; *size && !Memory.ROM; ++size)
    {
       Memory.ROM_AllocSize = *size + 0x10000 + 0x200; // Extra 64KB for mapping purposes
@@ -173,6 +393,10 @@ bool S9xInitMemory(void)
 
 void S9xDeinitMemory(void)
 {
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+   snes_himem_free();
+#endif
+   Memory.ROM_LowSize = 0;
    free(Memory.RAM);
    Memory.RAM = NULL;
 
@@ -227,6 +451,12 @@ bool LoadROM(const char* filename)
       Memory.ROM -= Memory.ROM_Offset;
       Memory.ROM_Offset = 0;
    }
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+   snes_himem_free();
+#endif
+   Memory.ROM_LowSize = Memory.ROM_AllocSize;
+
+   bool using_himem = false;
 
    if (filename == NULL)
    {
@@ -237,8 +467,105 @@ bool LoadROM(const char* filename)
       fseek(fp, 0, SEEK_END);
       TotalFileSize = ftell(fp);
       fseek(fp, 0, SEEK_SET);
-      fread(Memory.ROM, Memory.ROM_AllocSize, 1, fp);
-      fclose(fp);
+      if (TotalFileSize <= Memory.ROM_AllocSize)
+      {
+         fread(Memory.ROM, TotalFileSize, 1, fp);
+         fclose(fp);
+      }
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+      else if (TotalFileSize <= S9xGetMaxRomSize() + 512)
+      {
+         bool has_header = ((TotalFileSize & 0x7FF) == 512);
+         size_t rom_bytes = has_header ? (TotalFileSize - 512) : TotalFileSize;
+         size_t low_size = 0x200000;
+         if (low_size > Memory.ROM_AllocSize)
+            low_size = Memory.ROM_AllocSize & ~0xFFFFUL;
+         size_t hi_bytes = (rom_bytes > low_size) ? (rom_bytes - low_size) : 0;
+         size_t hi_alloc = (hi_bytes + 0xFFFFUL) & ~0xFFFFUL;
+
+         if (hi_alloc > esp_himem_get_free_size())
+         {
+            printf("WARNING: Not enough himem for ROM (%u bytes, need %u hi)!\n",
+                   (unsigned)TotalFileSize, (unsigned)hi_alloc);
+            fclose(fp);
+            return false;
+         }
+
+         Memory.HimemBase = (int32_t *)malloc(MEMMAP_NUM_BLOCKS * sizeof(int32_t));
+         if (!Memory.HimemBase ||
+             esp_himem_alloc(hi_alloc, &snes_himem_handle) != ESP_OK ||
+             esp_himem_alloc_map_range(SNES_HIMEM_SLOTS * ESP_HIMEM_BLKSZ, &snes_himem_range) != ESP_OK)
+         {
+            printf("WARNING: snes9x esp_himem allocation failed (%u bytes)!\n", (unsigned)hi_alloc);
+            snes_himem_free();
+            fclose(fp);
+            return false;
+         }
+
+         if (has_header)
+         {
+            printf("Skipping header\n");
+            fseek(fp, 512, SEEK_SET);
+         }
+
+         size_t read_low = fread(Memory.ROM, 1, low_size, fp);
+         if (read_low != low_size)
+         {
+            printf("WARNING: short low read (%u/%u)\n", (unsigned)read_low, (unsigned)low_size);
+            snes_himem_free();
+            fclose(fp);
+            return false;
+         }
+
+         uint32_t total_pages = (uint32_t)(hi_alloc / ESP_HIMEM_BLKSZ);
+         size_t remaining = hi_bytes;
+         for (uint32_t page = 0; page < total_pages; ++page)
+         {
+            void *ptr = NULL;
+            if (esp_himem_map(snes_himem_handle, snes_himem_range,
+                              (size_t)page * ESP_HIMEM_BLKSZ, 0,
+                              ESP_HIMEM_BLKSZ, 0, &ptr) != ESP_OK || !ptr)
+            {
+               printf("WARNING: himem map failed during load at page %u\n", (unsigned)page);
+               snes_himem_free();
+               fclose(fp);
+               return false;
+            }
+            size_t chunk = (remaining > ESP_HIMEM_BLKSZ) ? ESP_HIMEM_BLKSZ : remaining;
+            if (chunk > 0)
+            {
+               size_t got = fread(ptr, 1, chunk, fp);
+               if (got != chunk)
+               {
+                  esp_himem_unmap(snes_himem_range, ptr, ESP_HIMEM_BLKSZ);
+                  snes_himem_free();
+                  fclose(fp);
+                  return false;
+               }
+               remaining -= got;
+            }
+            if (chunk < ESP_HIMEM_BLKSZ)
+               memset((uint8_t *)ptr + chunk, 0, ESP_HIMEM_BLKSZ - chunk);
+            esp_himem_unmap(snes_himem_range, ptr, ESP_HIMEM_BLKSZ);
+         }
+         fclose(fp);
+
+         snes_himem_size = hi_alloc;
+         snes_himem_pages = total_pages;
+         Memory.ROM_LowSize = low_size;
+         TotalFileSize = rom_bytes;
+         using_himem = true;
+         printf("Loaded SNES ROM via esp_himem: low=%u KB, high=%u KB (alloc %u KB, %u pages)\n",
+                (unsigned)(low_size >> 10), (unsigned)(hi_bytes >> 10),
+                (unsigned)(hi_alloc >> 10), (unsigned)total_pages);
+      }
+#endif
+      else
+      {
+         fclose(fp);
+         printf("WARNING: ROM TOO BIG (%u)!\n", (unsigned)TotalFileSize);
+         return false;
+      }
    }
    else
    {
@@ -246,18 +573,12 @@ bool LoadROM(const char* filename)
       return false;
    }
 
-   if (TotalFileSize > Memory.ROM_AllocSize)
-   {
-      printf("WARNING: ROM TOO BIG (%u)!\n", (unsigned)TotalFileSize);
-      TotalFileSize = Memory.ROM_AllocSize;
-      return false; // comment to try to run it anyway
-   }
-   else if (TotalFileSize < 1024)
+   if (TotalFileSize < 1024)
    {
       return false; /* it ends here */
    }
 
-   if ((TotalFileSize & 0x7FF) == 512)
+   if (!using_himem && (TotalFileSize & 0x7FF) == 512)
    {
       printf("Skipping header\n");
       Memory.ROM += 512;
@@ -275,9 +596,16 @@ bool LoadROM(const char* filename)
    int32_t lo_score = ScoreLoROM(false, 0);
 
    /* you might be a Jumbo! */
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+   if (!snes_himem_handle &&
+       (Memory.CalculatedSize > 0x400000 &&
+         !(Memory.ROM[0x7FD5] == 0x32 && ((Memory.ROM[0x7FD6] & 0xF0) == 0x40)) && /* exclude S-DD1 */
+         !(Memory.ROM[0xFFD5] == 0x3A && ((Memory.ROM[0xFFD6] & 0xF0) == 0xF0))) /* exclude SPC7110 */)
+#else
    if ((Memory.CalculatedSize > 0x400000 &&
          !(Memory.ROM[0x7FD5] == 0x32 && ((Memory.ROM[0x7FD6] & 0xF0) == 0x40)) && /* exclude S-DD1 */
          !(Memory.ROM[0xFFD5] == 0x3A && ((Memory.ROM[0xFFD6] & 0xF0) == 0xF0))) /* exclude SPC7110 */)
+#endif
    {
       int32_t swappedlorom = ScoreLoROM(false, 0x400000);
       int32_t swappedhirom = ScoreHiROM(false, 0x400000);
@@ -671,6 +999,29 @@ void map_index(uint32_t bank_s, uint32_t bank_e, uint32_t addr_s, uint32_t addr_
 
 void WriteProtectROM(void)
 {
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+   if (!snes_himem_handle || !Memory.HimemBase)
+      return;
+   ptrdiff_t low_limit = (ptrdiff_t)Memory.ROM_LowSize;
+   ptrdiff_t total_limit = (ptrdiff_t)(Memory.ROM_LowSize + snes_himem_size);
+   int32_t converted = 0;
+   for (int32_t b = 0; b < MEMMAP_NUM_BLOCKS; ++b)
+   {
+      if (Memory.MapInfo[b].Type != MAP_TYPE_ROM)
+         continue;
+      if (Memory.Map[b] < (uint8_t *)MAP_LAST)
+         continue;
+      ptrdiff_t rel = Memory.Map[b] - Memory.ROM;
+      ptrdiff_t block_start = rel + ((b & 0xF) << 12);
+      if (block_start >= low_limit && block_start < total_limit)
+      {
+         Memory.HimemBase[b] = (int32_t)rel;
+         Memory.Map[b] = (uint8_t *)MAP_HIMEM_ROM;
+         converted++;
+      }
+   }
+   printf("WriteProtectROM: mapped %d blocks to MAP_HIMEM_ROM\n", (int)converted);
+#endif
 }
 
 void MapRAM(void)
@@ -977,6 +1328,24 @@ void TalesROMMap(bool Interleaved)
       }
    }
 
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+   if (!snes_himem_handle)
+   {
+      Memory.ROMChecksum = *(Memory.Map[8] + 0xFFDE) + (*(Memory.Map[8] + 0xFFDF) << 8);
+      Memory.ROMComplementChecksum = *(Memory.Map[8] + 0xFFDC) + (*(Memory.Map[8] + 0xFFDD) << 8);
+
+      for (i = 0x40; i < 0x80; i++)
+      {
+         uint8_t* bank_low = (uint8_t*)Memory.Map[i << 4];
+         uint8_t* bank_high = (uint8_t*)Memory.Map[(i << 4) + 0x800];
+         for (c = 0; c < 0x10000; c++)
+         {
+            sum += bank_low[c];
+            sum += bank_high[c];
+         }
+      }
+   }
+#else
    Memory.ROMChecksum = *(Memory.Map[8] + 0xFFDE) + (*(Memory.Map[8] + 0xFFDF) << 8);
    Memory.ROMComplementChecksum = *(Memory.Map[8] + 0xFFDC) + (*(Memory.Map[8] + 0xFFDD) << 8);
 
@@ -990,6 +1359,7 @@ void TalesROMMap(bool Interleaved)
          sum += bank_high[c];
       }
    }
+#endif
 
    Memory.CalculatedChecksum = sum & 0xFFFF;
    MapRAM();

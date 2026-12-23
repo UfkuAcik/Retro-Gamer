@@ -80,6 +80,15 @@ static const doom_sfx_t *sfx[NUMSFX];
 static rg_audio_sample_t mixbuffer[AUDIO_BUFFER_LENGTH];
 static const music_player_t *music_player = &opl_synth_player;
 static bool musicPlaying = false;
+static volatile bool soundTaskStop = false;
+static volatile bool soundTaskRunning = false;
+
+static void stop_sound_task(void)
+{
+    soundTaskStop = true;
+    for (int i = 0; i < 50 && soundTaskRunning; ++i)
+        rg_task_delay(10);
+}
 
 // TO DO: Detect when menu is open so we can send better keys.
 
@@ -276,7 +285,8 @@ bool I_AnySoundStillPlaying(void)
 
 static void soundTask(void *arg)
 {
-    while (1)
+    soundTaskRunning = true;
+    while (!soundTaskStop)
     {
         bool haveMusic = snd_MusicVolume > 0 && musicPlaying;
         bool haveSFX = snd_SfxVolume > 0 && I_AnySoundStillPlaying();
@@ -344,6 +354,7 @@ static void soundTask(void *arg)
 
         rg_audio_submit(mixbuffer, AUDIO_BUFFER_LENGTH);
     }
+    soundTaskRunning = false;
 }
 
 void I_InitSound(void)
@@ -357,11 +368,13 @@ void I_InitSound(void)
     music_player->init(snd_samplerate);
     music_player->setvolume(snd_MusicVolume);
 
+    soundTaskStop = false;
     rg_task_create("doom_sound", &soundTask, NULL, 2048, RG_TASK_PRIORITY_2, 1);
 }
 
 void I_ShutdownSound(void)
 {
+    stop_sound_task();
     music_player->shutdown();
 }
 
@@ -501,10 +514,10 @@ static void event_handler(int event, void *arg)
 {
     if (event == RG_EVENT_SHUTDOWN)
     {
-        // DOOM fully fills the internal heap and this causes some shutdown
-        // steps to fail so we try to free everything!
-        Z_FreeTags(0, PU_MAX);
+        // Stop the sound task before muting audio or freeing DOOM's Zone heap
+        stop_sound_task();
         rg_audio_set_mute(true);
+        Z_FreeTags(0, PU_MAX);
     }
     else if (event == RG_EVENT_REDRAW)
     {

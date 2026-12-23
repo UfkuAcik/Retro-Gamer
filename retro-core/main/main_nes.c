@@ -236,7 +236,11 @@ void nes_main(void)
         void *data;
         size_t size;
         if (!rg_storage_unzip_file(app->romPath, NULL, &data, &size, RG_FILE_ALIGN_8KB))
-            RG_PANIC("ROM file unzipping failed!");
+        {
+            rg_gui_alert("ROM Load Error", "Failed to unzip NES ROM.\nReturning to Launcher.");
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+        }
         ret = nes_insertcart(rom_loadmem(data, size));
     }
     else
@@ -245,7 +249,11 @@ void nes_main(void)
     }
 
     if (ret == -1)
-        RG_PANIC("ROM load failed.");
+    {
+        rg_gui_alert("ROM Load Error", "Failed to load NES ROM (invalid or too large).\nReturning to Launcher.");
+        rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+        return;
+    }
     else if (ret == -2)
     {
         char msg[96];
@@ -255,9 +263,17 @@ void nes_main(void)
         return;
     }
     else if (ret == -3)
-        RG_PANIC("BIOS file required.");
+    {
+        rg_gui_alert("BIOS Required", "FDS BIOS file required.\nReturning to Launcher.");
+        rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+        return;
+    }
     else if (ret < 0)
-        RG_PANIC("Unsupported ROM.");
+    {
+        rg_gui_alert("ROM Load Error", "Unsupported NES ROM format.\nReturning to Launcher.");
+        rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+        return;
+    }
 
     nes->blit_func = blit_screen;
 

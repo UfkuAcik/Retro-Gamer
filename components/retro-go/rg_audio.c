@@ -128,7 +128,7 @@ void rg_audio_deinit(void)
         return;
 
     // We'll go ahead even if we can't acquire the lock...
-    ACQUIRE_DEVICE(1000);
+    bool locked = ACQUIRE_DEVICE(1000);
 
     audio.driver->deinit();
 
@@ -137,7 +137,8 @@ void rg_audio_deinit(void)
     audio.driver = NULL;
     audio.sink = NULL;
 
-    RELEASE_DEVICE();
+    if (locked)
+        RELEASE_DEVICE();
 }
 
 void rg_audio_submit(const rg_audio_frame_t *frames, size_t count)

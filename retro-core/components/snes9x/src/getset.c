@@ -42,6 +42,8 @@ uint8_t S9xGetByte(uint32_t Address)
       return Memory.SRAM[((Address & 0x7fff) - 0x6000 + ((Address & 0xf0000) >> 3)) & Memory.SRAMMask];
    case MAP_C4:
       return S9xGetC4(Address & 0xffff);
+   case MAP_HIMEM_ROM:
+      return S9xHimemRead8(block, Address);
    case MAP_BWRAM:
    case MAP_SPC7110_ROM:
    case MAP_SPC7110_DRAM:
@@ -102,6 +104,8 @@ uint16_t S9xGetWord(uint32_t Address)
       return *(Memory.SRAM + (((Address & 0x7fff) - 0x6000 + ((Address & 0xf0000) >> 3)) & Memory.SRAMMask)) | (*(Memory.SRAM + ((((Address + 1) & 0x7fff) - 0x6000 + (((Address + 1) & 0xf0000) >> 3)) & Memory.SRAMMask)) << 8);
    case MAP_C4:
       return S9xGetC4(Address & 0xffff) | (S9xGetC4((Address + 1) & 0xffff) << 8);
+   case MAP_HIMEM_ROM:
+      return S9xHimemRead16(block, Address);
    case MAP_BWRAM:
    case MAP_SPC7110_ROM:
    case MAP_SPC7110_DRAM:
@@ -286,6 +290,8 @@ uint8_t* GetBasePointer(uint32_t Address)
       return Memory.SRAM - 0x6000;
    case MAP_C4:
       return Memory.C4RAM - 0x6000;
+   case MAP_HIMEM_ROM:
+      return S9xHimemMapDmaBank((Address >> MEMMAP_SHIFT) & MEMMAP_MASK, Address);
    default:
       return NULL;
    }
@@ -318,6 +324,8 @@ uint8_t* S9xGetMemPointer(uint32_t Address)
       return GetMemPointerOBC1(Address);
    case MAP_SETA_DSP:
       return Memory.SRAM + ((Address & 0xffff) & Memory.SRAMMask);
+   case MAP_HIMEM_ROM:
+      return S9xHimemGetDataPtr((Address >> MEMMAP_SHIFT) & MEMMAP_MASK, Address);
    default:
       return NULL;
    }
@@ -351,6 +359,11 @@ void S9xSetPCBase(uint32_t Address)
          break;
       case MAP_C4:
          CPU.PCBase = Memory.C4RAM - 0x6000;
+         break;
+      case MAP_HIMEM_ROM:
+         CPU.PCBase = S9xHimemMapCodeBank(block, Address);
+         if (!CPU.PCBase)
+            CPU.PCBase = Memory.SRAM;
          break;
       default:
          CPU.PCBase = Memory.SRAM;

@@ -85,6 +85,14 @@ static void m3_sync_prg(void)
     case 189:
         mmc_bankrom(32, 0x8000, m3.outer[0] & 0x0F);
         return;
+    case 199:
+        pbase = 0;
+        pmask = 0x3F;
+        break;
+    case 224:
+        pbase = ((m3.outer[0] >> 2) & 1) << 6;
+        pmask = 0x3F;
+        break;
     case 245:
         pbase = (m3.chr_regs[0] & 2) ? 0x20 : 0x00;
         pmask = 0x3F;
@@ -146,6 +154,22 @@ static void m3_sync_chr(void)
 
     int c0 = cbase | ((m3.chr_regs[0] & 0xFE) & cmask);
     int c1 = cbase | ((m3.chr_regs[1] & 0xFE) & cmask);
+    if (m3.variant == 199)
+    {
+        int r2 = m3.chr_regs[2];
+        int r3 = m3.chr_regs[3];
+        int r4 = m3.chr_regs[4];
+        int r5 = m3.chr_regs[5];
+        mmc_bankchr(1, cbase_addr ^ 0x0000, c0,     (c0 < 8)     ? CHR_RAM : CHR_ANY);
+        mmc_bankchr(1, cbase_addr ^ 0x0400, c0 + 1, (c0 + 1 < 8) ? CHR_RAM : CHR_ANY);
+        mmc_bankchr(1, cbase_addr ^ 0x0800, c1,     (c1 < 8)     ? CHR_RAM : CHR_ANY);
+        mmc_bankchr(1, cbase_addr ^ 0x0C00, c1 + 1, (c1 + 1 < 8) ? CHR_RAM : CHR_ANY);
+        mmc_bankchr(1, cbase_addr ^ 0x1000, r2,     (r2 < 8)     ? CHR_RAM : CHR_ANY);
+        mmc_bankchr(1, cbase_addr ^ 0x1400, r3,     (r3 < 8)     ? CHR_RAM : CHR_ANY);
+        mmc_bankchr(1, cbase_addr ^ 0x1800, r4,     (r4 < 8)     ? CHR_RAM : CHR_ANY);
+        mmc_bankchr(1, cbase_addr ^ 0x1C00, r5,     (r5 < 8)     ? CHR_RAM : CHR_ANY);
+        return;
+    }
     mmc_bankchr(1, cbase_addr ^ 0x0000, c0, CHR_ANY);
     mmc_bankchr(1, cbase_addr ^ 0x0400, c0 + 1, CHR_ANY);
     mmc_bankchr(1, cbase_addr ^ 0x0800, c1, CHR_ANY);
@@ -186,6 +210,16 @@ static void m3_core_write(uint32 reg_addr, uint8 value)
     case 0xA000:
         if (m3.fourscreen)
             ppu_setmirroring(PPU_MIRROR_FOUR);
+        else if (m3.variant == 199)
+        {
+            switch (value & 3)
+            {
+            case 0: ppu_setmirroring(PPU_MIRROR_VERT); break;
+            case 1: ppu_setmirroring(PPU_MIRROR_HORI); break;
+            case 2: ppu_setmirroring(PPU_MIRROR_SCR0); break;
+            case 3: ppu_setmirroring(PPU_MIRROR_SCR1); break;
+            }
+        }
         else
             ppu_setmirroring((value & 1) ? PPU_MIRROR_HORI : PPU_MIRROR_VERT);
         break;
@@ -318,6 +352,15 @@ static void m189_low_write(uint32 address, uint8 value)
     m3_sync_prg();
 }
 
+static void m224_low_write(uint32 address, uint8 value)
+{
+    if ((address & 0xF003) == 0x5000)
+    {
+        m3.outer[0] = value;
+        m3_sync_prg();
+    }
+}
+
 static void m3_hblank(nes_t *nes)
 {
     if (nes->scanline > 240 || !ppu_enabled())
@@ -363,6 +406,8 @@ static void m114_init(rom_t *c) { m3_init(c, 114); }
 static void m182_init(rom_t *c) { m3_init(c, 182); }
 static void m187_init(rom_t *c) { m3_init(c, 187); }
 static void m189_init(rom_t *c) { m3_init(c, 189); }
+static void m199_init(rom_t *c) { m3_init(c, 199); }
+static void m224_init(rom_t *c) { m3_init(c, 224); }
 static void m245_init(rom_t *c) { m3_init(c, 245); mmc_bankchr(8, 0x0000, 0, CHR_RAM); }
 static void m254_init(rom_t *c) { m3_init(c, 254); }
 
@@ -375,5 +420,7 @@ mapintf_t map114_intf = { .number = 114, .name = "The Lion King",    .init = m11
 mapintf_t map182_intf = { .number = 182, .name = "MMC3 (182)",       .init = m182_init, .hblank = m3_hblank, .get_state = m3_getstate, .set_state = m3_setstate, .mem_write = {{ 0x8000, 0xFFFF, m182_write }} };
 mapintf_t map187_intf = { .number = 187, .name = "Kashing (187)",    .init = m187_init, .hblank = m3_hblank, .get_state = m3_getstate, .set_state = m3_setstate, .mem_read = {{ 0x5000, 0x5FFF, m187_read5000 }}, .mem_write = {{ 0x5000, 0x5FFF, m187_low_write }, { 0x8000, 0xFFFF, m3_std_write }} };
 mapintf_t map189_intf = { .number = 189, .name = "TXC (189)",        .init = m189_init, .hblank = m3_hblank, .get_state = m3_getstate, .set_state = m3_setstate, .mem_write = {{ 0x4120, 0x7FFF, m189_low_write },  { 0x8000, 0xFFFF, m3_std_write }} };
+mapintf_t map199_intf = { .number = 199, .name = "Waixing (199)",    .init = m199_init, .hblank = m3_hblank, .get_state = m3_getstate, .set_state = m3_setstate, .mem_write = {{ 0x8000, 0xFFFF, m3_std_write }} };
+mapintf_t map224_intf = { .number = 224, .name = "Jncota KT-008",    .init = m224_init, .hblank = m3_hblank, .get_state = m3_getstate, .set_state = m3_setstate, .mem_write = {{ 0x5000, 0x5FFF, m224_low_write }, { 0x8000, 0xFFFF, m3_std_write }} };
 mapintf_t map245_intf = { .number = 245, .name = "Waixing (245)",    .init = m245_init, .hblank = m3_hblank, .get_state = m3_getstate, .set_state = m3_setstate, .mem_write = {{ 0x8000, 0xFFFF, m3_std_write }} };
 mapintf_t map254_intf = { .number = 254, .name = "MMC3 (254)",       .init = m254_init, .hblank = m3_hblank, .get_state = m3_getstate, .set_state = m3_setstate, .mem_write = {{ 0x8000, 0xFFFF, m3_std_write }} };

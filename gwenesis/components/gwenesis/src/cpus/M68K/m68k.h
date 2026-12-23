@@ -166,9 +166,35 @@
 #endif
 
 #ifdef RETRO_GO
-#define FETCH8ROM(A) ((GWENESIS_ROM_DATA[((A) ^ 1)]))
-#define FETCH16ROM(A) ((*(unsigned short *)&GWENESIS_ROM_DATA[(A)]))
-#define FETCH32ROM(A) ( (*(unsigned int *)&GWENESIS_ROM_DATA[(A)] << 16) | (*(unsigned int *)&GWENESIS_ROM_DATA[(A)] >> 16) )
+extern unsigned int gwenesis_rom_direct_limit;
+unsigned int gwenesis_rom_read8_slow(unsigned int address);
+unsigned int gwenesis_rom_read16_slow(unsigned int address);
+unsigned int gwenesis_rom_read32_slow(unsigned int address);
+
+static inline unsigned int gwenesis_fetch8_rom(unsigned int a)
+{
+    if (__builtin_expect(a < gwenesis_rom_direct_limit, 1))
+        return GWENESIS_ROM_DATA[a ^ 1];
+    return gwenesis_rom_read8_slow(a);
+}
+
+static inline unsigned int gwenesis_fetch16_rom(unsigned int a)
+{
+    if (__builtin_expect(a < gwenesis_rom_direct_limit, 1))
+        return *(unsigned short *)&GWENESIS_ROM_DATA[a];
+    return gwenesis_rom_read16_slow(a);
+}
+
+static inline unsigned int gwenesis_fetch32_rom(unsigned int a)
+{
+    if (__builtin_expect(gwenesis_rom_direct_limit >= 4 && a <= (gwenesis_rom_direct_limit - 4), 1))
+        return (*(unsigned int *)&GWENESIS_ROM_DATA[a] << 16) | (*(unsigned int *)&GWENESIS_ROM_DATA[a] >> 16);
+    return gwenesis_rom_read32_slow(a);
+}
+
+#define FETCH8ROM(A) gwenesis_fetch8_rom((unsigned int)(A))
+#define FETCH16ROM(A) gwenesis_fetch16_rom((unsigned int)(A))
+#define FETCH32ROM(A) gwenesis_fetch32_rom((unsigned int)(A))
 #else
 #define FETCH8ROM(A) ((ROM_DATA[((A) ^ 1)]))
 #define FETCH16ROM(A) ((*(unsigned short *)&ROM_DATA[(A)]))

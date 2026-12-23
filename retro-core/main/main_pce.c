@@ -12,7 +12,7 @@
 #undef AUDIO_SAMPLE_RATE
 #define AUDIO_SAMPLE_RATE 22050
 
-static bool emulationPaused = false; // This should probably be a mutex
+static volatile bool emulationPaused = false; // This should probably be a mutex
 static int overscan = false;
 static int skipFrames = 0;
 static bool drawFrame = true;
@@ -146,7 +146,7 @@ static void audioTask(void *arg)
         rg_audio_sample_t samples[numSamples];
         // TODO: Clearly we need to add a better way to remain in sync with the main task...
         while (emulationPaused)
-            rg_task_yield();
+            rg_task_delay(10);
         psg_update((int16_t *)samples, numSamples, 0xFF);
         rg_audio_submit(samples, numSamples);
     }
@@ -226,9 +226,6 @@ void pce_main(void)
     }
     free(palette);
 
-    emulationPaused = true;
-    rg_task_create("pce_sound", &audioTask, NULL, 2 * 1024, RG_TASK_PRIORITY_2, 1);
-
     InitPCE(app->sampleRate, true);
 
     if (rg_extension_match(app->romPath, "zip"))
@@ -236,14 +233,34 @@ void pce_main(void)
         void *data;
         size_t size;
         if (!rg_storage_unzip_file(app->romPath, NULL, &data, &size, RG_FILE_ALIGN_8KB))
-            RG_PANIC("ROM file unzipping failed!");
+        {
+            rg_gui_alert("ROM Load Error", "Failed to unzip PCE ROM.\nReturning to Launcher.");
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+        }
         if (LoadCard(data, size) != 0)
-            RG_PANIC("ROM loading failed");
+        {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "Cannot load PCE ROM (%.1f MB).\nReturning to Launcher.", (double)size / (1024.0 * 1024.0));
+            rg_gui_alert("ROM Load Error", msg);
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+        }
     }
     else if (LoadFile(app->romPath) != 0)
     {
-        RG_PANIC("ROM loading failed");
+        FILE *fp = fopen(app->romPath, "rb");
+        size_t fsz = 0;
+        if (fp) { fseek(fp, 0, SEEK_END); fsz = (size_t)ftell(fp); fclose(fp); }
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Cannot load PCE ROM (%.1f MB).\nReturning to Launcher.", (double)fsz / (1024.0 * 1024.0));
+        rg_gui_alert("ROM Load Error", msg);
+        rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+        return;
     }
+
+    emulationPaused = false;
+    rg_task_create("pce_sound", &audioTask, NULL, 2 * 1024, RG_TASK_PRIORITY_2, 1);
 
     if (app->bootFlags & RG_BOOT_RESUME)
     {
@@ -253,7 +270,6 @@ void pce_main(void)
     rg_system_set_tick_rate(60);
     app->frameskip = 1;
 
-    emulationPaused = false;
     RunPCE();
 
     RG_PANIC("PCE-GO died.");

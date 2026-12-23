@@ -68,6 +68,7 @@ enum mapped_address
     Z80_SN76489_ADDR,
     IO_CTRL,
     Z80_CTRL,
+    TIME_CTRL,
     TMSS_CTRL,
     VDP_ADDR,
     RAM_ADDR
@@ -89,6 +90,9 @@ enum gwenesis_bus_pad_button
 void load_cartridge();
 #else
 void load_cartridge(unsigned char *buffer, size_t size);
+#ifdef RETRO_GO
+void load_cartridge_himem(unsigned char *low_buffer, size_t low_size, size_t total_size, void *himem_handle, void *himem_range);
+#endif
 #endif
 
 void power_on();

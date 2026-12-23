@@ -278,13 +278,23 @@ void gbc_main(void)
         void *data;
         size_t size;
         if (!rg_storage_unzip_file(app->romPath, NULL, &data, &size, RG_FILE_ALIGN_16KB))
-            RG_PANIC("ROM file unzipping failed!");
+        {
+            rg_gui_alert("ROM Load Error", "Failed to unzip GB/GBC ROM.\nReturning to Launcher.");
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+        }
         if (gnuboy_load_rom(data, size) < 0)
-            RG_PANIC("ROM Loading failed!");
+        {
+            rg_gui_alert("ROM Load Error", "Unsupported or invalid GB/GBC ROM.\nReturning to Launcher.");
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+        }
     }
     else if (gnuboy_load_rom_file(app->romPath) < 0)
     {
-        RG_PANIC("ROM Loading failed!");
+        rg_gui_alert("ROM Load Error", "Unsupported or invalid GB/GBC ROM.\nReturning to Launcher.");
+        rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+        return;
     }
 
     // Load BIOS

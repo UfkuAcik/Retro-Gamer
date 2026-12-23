@@ -64,18 +64,21 @@ class CRam : public CLynxBase
       CRam(const UBYTE *filedata, ULONG filesize)
       {
          if (filedata && filesize > 64 && memcmp(filedata + 6, "BS93", 4) == 0) {
-            #ifdef MSB_FIRST
-            mHomebrewAddr = filedata[2] << 8 | filedata[3];
-            mHomebrewSize = filedata[4] << 8 | filedata[5];
-            #else
-            mHomebrewAddr = filedata[3] << 8 | filedata[2];
-            mHomebrewSize = filedata[5] << 8 | filedata[4];
-            #endif
-            mHomebrewSize = filesize > mHomebrewSize ? mHomebrewSize : filesize;
-            mHomebrewAddr -= 10;
-            mHomebrewData = new UBYTE[mHomebrewSize];
-            memcpy(mHomebrewData, filedata, mHomebrewSize);
-            log_printf("Homebrew found: size=%u, addr=0x%04X\n", (unsigned int)mHomebrewSize, (unsigned int)mHomebrewAddr);
+            ULONG addr = ((ULONG)filedata[2] << 8) | filedata[3];
+            ULONG size = ((ULONG)filedata[4] << 8) | filedata[5];
+            if (size > filesize) size = filesize;
+            if (addr >= 10 && size > 0 && (addr - 10 + size) <= RAM_SIZE) {
+               mHomebrewAddr = addr - 10;
+               mHomebrewSize = size;
+               mHomebrewData = new UBYTE[mHomebrewSize];
+               memcpy(mHomebrewData, filedata, mHomebrewSize);
+               log_printf("Homebrew found: size=%u, addr=0x%04X\n", (unsigned int)mHomebrewSize, (unsigned int)mHomebrewAddr);
+            } else {
+               log_printf("Invalid BS93 homebrew header: size=%u, addr=0x%04X\n", (unsigned int)size, (unsigned int)addr);
+               mHomebrewData = NULL;
+               mHomebrewAddr = 0;
+               mHomebrewSize = 0;
+            }
          } else {
             mHomebrewData = NULL;
             mHomebrewAddr = 0;
@@ -86,7 +89,7 @@ class CRam : public CLynxBase
 
       ~CRam()
       {
-         if (mHomebrewData) {
+         if (mHomebrewData && mHomebrewAddr + mHomebrewSize <= RAM_SIZE) {
             delete[] mHomebrewData;
             mHomebrewData=NULL;
          }
@@ -94,7 +97,7 @@ class CRam : public CLynxBase
 
       void Reset(void)
       {
-         if (mHomebrewData) {
+         if (mHomebrewData && mHomebrewAddr + mHomebrewSize <= RAM_SIZE) {
             // Load the cart into RAM
             memset(mRamData, 0x00, RAM_SIZE);
             memcpy(mRamData+mHomebrewAddr, mHomebrewData, mHomebrewSize);

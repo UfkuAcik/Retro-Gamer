@@ -345,12 +345,33 @@ void snes_main(void)
     if (rg_extension_match(filename, "zip"))
     {
         if (!rg_storage_unzip_file(filename, NULL, (void **)&Memory.ROM, &Memory.ROM_AllocSize, RG_FILE_USER_BUFFER))
-            RG_PANIC("ROM file unzipping failed!");
+        {
+            rg_gui_alert("ROM Load Error", "Failed to unzip SNES ROM.\nReturning to Launcher.");
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+        }
         filename = NULL;
     }
 
     if (!LoadROM(filename))
-        RG_PANIC("ROM loading failed!");
+    {
+        size_t fsz = 0;
+        if (filename)
+        {
+            FILE *fp = fopen(filename, "rb");
+            if (fp) { fseek(fp, 0, SEEK_END); fsz = (size_t)ftell(fp); fclose(fp); }
+        }
+        size_t max_rom = S9xGetMaxRomSize();
+        char msg[112];
+        if (fsz > max_rom)
+            snprintf(msg, sizeof(msg), "ROM is %.1f MB (max %.1f MB available).\nReturning to Launcher.",
+                     (double)fsz / (1024.0 * 1024.0), (double)max_rom / (1024.0 * 1024.0));
+        else
+            snprintf(msg, sizeof(msg), "Failed to load SNES ROM.\nReturning to Launcher.");
+        rg_gui_alert(fsz > max_rom ? "ROM Too Large" : "ROM Load Error", msg);
+        rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+        return;
+    }
 
 #ifdef USE_BLARGG_APU
     S9xSetSamplesAvailableCallback(S9xAudioCallback);

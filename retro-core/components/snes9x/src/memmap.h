@@ -77,7 +77,7 @@ enum
    MAP_PPU, MAP_CPU, MAP_DSP, MAP_LOROM_SRAM, MAP_HIROM_SRAM,
    MAP_NONE, MAP_DEBUG, MAP_C4, MAP_BWRAM, MAP_BWRAM_BITMAP,
    MAP_BWRAM_BITMAP2, MAP_SA1RAM, MAP_SPC7110_ROM, MAP_SPC7110_DRAM,
-   MAP_RONLY_SRAM, MAP_OBC_RAM, MAP_SETA_DSP, MAP_SETA_RISC, MAP_LAST
+   MAP_RONLY_SRAM, MAP_OBC_RAM, MAP_SETA_DSP, MAP_SETA_RISC, MAP_HIMEM_ROM, MAP_LAST
 };
 
 enum
@@ -132,6 +132,8 @@ typedef struct
    uint8_t  ExtendedFormat;
    size_t   ROM_AllocSize; // size of *ROM content
    size_t   ROM_Offset;
+   size_t   ROM_LowSize;   // bytes directly addressable in Memory.ROM
+   int32_t* HimemBase;     // signed offset from Memory.ROM for MAP_HIMEM_ROM blocks
 } CMemory;
 
 uint8_t S9xGetByte(uint32_t Address);
@@ -141,6 +143,12 @@ void S9xSetWord(uint16_t Byte, uint32_t Address);
 void S9xSetPCBase(uint32_t Address);
 uint8_t* S9xGetMemPointer(uint32_t Address);
 uint8_t* GetBasePointer(uint32_t Address);
+uint8_t S9xHimemRead8(int32_t block, uint32_t Address);
+uint16_t S9xHimemRead16(int32_t block, uint32_t Address);
+uint8_t* S9xHimemMapCodeBank(int32_t block, uint32_t Address);
+uint8_t* S9xHimemMapDmaBank(int32_t block, uint32_t Address);
+uint8_t* S9xHimemGetDataPtr(int32_t block, uint32_t Address);
+size_t S9xGetMaxRomSize(void);
 
 extern CMemory Memory;
 extern uint8_t OpenBus;

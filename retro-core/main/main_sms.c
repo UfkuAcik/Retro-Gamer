@@ -129,13 +129,23 @@ void sms_main(void)
         void *data;
         size_t size;
         if (!rg_storage_unzip_file(app->romPath, NULL, &data, &size, RG_FILE_ALIGN_16KB))
-            RG_PANIC("ROM file unzipping failed!");
+        {
+            rg_gui_alert("ROM Load Error", "Failed to unzip ROM.\nReturning to Launcher.");
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+        }
         if (!load_rom(data, RG_MAX(0x4000, size), size))
-            RG_PANIC("ROM file loading failed!");
+        {
+            rg_gui_alert("ROM Load Error", "ROM could not be loaded (too large or invalid).\nReturning to Launcher.");
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+        }
     }
     else if (!load_rom_file(app->romPath))
     {
-        RG_PANIC("ROM file loading failed!");
+        rg_gui_alert("ROM Load Error", "ROM could not be loaded (too large or invalid).\nReturning to Launcher.");
+        rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+        return;
     }
 
     bitmap.width = SMS_WIDTH;

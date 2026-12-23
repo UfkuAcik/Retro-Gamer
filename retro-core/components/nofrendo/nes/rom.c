@@ -89,8 +89,10 @@ rom_t *rom_loadmem(uint8 *data, size_t size)
       // not marked for NES 2.0 format, an emulator should either mask off the upper 4 bits
       // of the mapper number or simply refuse to load the ROM.
       // Preserve genuine NES 2.0 headers while masking off upper mapper nibble on dirty headers (e.g. "DiskDude!").
-      bool is_nes2 = ((header->mapper_hinybble & 0x0C) == 0x08) && ((header->reserved2 & 0xFFFF0000U) == 0);
-      if (!is_nes2 && header->reserved2 != 0)
+      bool is_nes2 = ((header->mapper_hinybble & 0x0C) == 0x08) && ((header->reserved2 & 0xFFFF00FCU) == 0);
+      if (!is_nes2 && (header->reserved2 != 0 ||
+                       (header->reserved1 & 0xFFFF0000U) != 0 ||
+                       (header->mapper_hinybble & 0x0C) != 0))
          rom.mapper_number &= 0x0F;
       rom.battery = (header->rom_type & ROM_FLAG_BATTERY);
       rom.fourscreen = (header->rom_type & ROM_FLAG_FOURSCREEN);

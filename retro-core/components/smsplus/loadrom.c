@@ -248,6 +248,8 @@ static const rominfo_t game_list[GAME_DATABASE_CNT] =
 
 };
 
+static int default_gg_from_ext = 0;
+
 void set_rom_config(void)
 {
   cart.pages = cart.size / 0x4000;
@@ -256,9 +258,9 @@ void set_rom_config(void)
   if (!cart.loaded)
     return;
 
-  /* default sms settings */
+  /* default sms settings (or GG if extension is .gg and no TMR SEGA header overrides it) */
   cart.mapper = MAPPER_SEGA;
-  sms.console = CONSOLE_SMS2;
+  sms.console = default_gg_from_ext ? CONSOLE_GG : CONSOLE_SMS2;
   sms.territory = TERRITORY_EXPORT;
   sms.display = DISPLAY_NTSC;
   sms.glasses_3d = 0;
@@ -373,7 +375,7 @@ int load_rom(void *data, int size, int crc_size)
   cart.rom = data;
   cart.size = size;
   cart.sram = calloc(1, 0x8000);
-  if (!cart.sram) abort();
+  if (!cart.sram) return 0;
   cart.crc = crc32_le(0, cart.rom, crc_size ?: size);
   cart.pages = cart.size / 0x4000;
   cart.loaded = true;
@@ -407,12 +409,13 @@ int load_rom_file(const char *filename)
 
   buf_size = file_size < 0x4000 ? 0x4000 : file_size;
   buf = calloc(1, buf_size);
-  if (!buf) abort();
+  if (!buf) { fclose(fd); return 0; }
 
   fread(buf, file_size, 1, fd);
   fclose(fd);
 
-  if (strcasecmp(filename + (strlen(filename) - 4), ".col") == 0)
+  default_gg_from_ext = (strlen(filename) >= 3 && strcasecmp(filename + (strlen(filename) - 3), ".gg") == 0);
+  if (strlen(filename) >= 4 && strcasecmp(filename + (strlen(filename) - 4), ".col") == 0)
   {
     option.console = 6;
   }

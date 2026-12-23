@@ -60,6 +60,11 @@ void bus_log(const char *subs, const char *fmt, ...) {
 // Setup M68k memories ROM & RAM
 #ifdef RETRO_GO
 #include <rg_system.h>
+#include <stdbool.h>
+#include <sdkconfig.h>
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+#include "esp32/himem.h"
+#endif
 #endif
 
 #if GNW_TARGET_MARIO != 0 | GNW_TARGET_ZELDA != 0
@@ -70,6 +75,99 @@ unsigned char *M68K_RAM=(void *)(uint32_t)(0); // 68K RAM
 
 unsigned char *GWENESIS_ROM_DATA; // 68K Main Program (uncompressed)
 unsigned char *M68K_RAM = NULL;   // 68K RAM (allocated when running Genesis)
+
+unsigned int gwenesis_rom_direct_limit = 0;
+static unsigned int gwenesis_rom_low_size = 0;
+static unsigned int gwenesis_rom_total_size = 0;
+static bool gwenesis_ssf2_enabled = false;
+static unsigned char gwenesis_ssf2_banks[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+#define GWENESIS_HIMEM_SLOTS 8
+static esp_himem_handle_t gwenesis_himem_handle = NULL;
+static esp_himem_rangehandle_t gwenesis_himem_range = NULL;
+static unsigned int gwenesis_himem_tag[GWENESIS_HIMEM_SLOTS];
+static unsigned char *gwenesis_himem_ptr[GWENESIS_HIMEM_SLOTS];
+
+static unsigned char *gwenesis_himem_map_page(unsigned int page)
+{
+    unsigned int slot = page & (GWENESIS_HIMEM_SLOTS - 1);
+    if (__builtin_expect(gwenesis_himem_tag[slot] != page, 0))
+    {
+        if (gwenesis_himem_ptr[slot] != NULL)
+        {
+            esp_himem_unmap(gwenesis_himem_range, gwenesis_himem_ptr[slot], ESP_HIMEM_BLKSZ);
+            gwenesis_himem_ptr[slot] = NULL;
+            gwenesis_himem_tag[slot] = 0xFFFFFFFFU;
+        }
+        void *ptr = NULL;
+        esp_err_t err = esp_himem_map(gwenesis_himem_handle, gwenesis_himem_range,
+                                      (size_t)page * ESP_HIMEM_BLKSZ,
+                                      (size_t)slot * ESP_HIMEM_BLKSZ,
+                                      ESP_HIMEM_BLKSZ, 0, &ptr);
+        if (err != ESP_OK || ptr == NULL)
+        {
+            return NULL;
+        }
+        gwenesis_himem_ptr[slot] = (unsigned char *)ptr;
+        gwenesis_himem_tag[slot] = page;
+    }
+    return gwenesis_himem_ptr[slot];
+}
+#endif
+
+static inline unsigned int gwenesis_rom_map_phys(unsigned int address)
+{
+    address &= 0x7FFFFF;
+    if (gwenesis_ssf2_enabled)
+        return ((unsigned int)gwenesis_ssf2_banks[(address >> 19) & 7] << 19) | (address & 0x7FFFF);
+    return address;
+}
+
+unsigned int gwenesis_rom_read8_slow(unsigned int address)
+{
+    unsigned int phys = gwenesis_rom_map_phys(address);
+    if (phys >= gwenesis_rom_total_size)
+        return 0xFF;
+    if (phys < gwenesis_rom_low_size)
+        return GWENESIS_ROM_DATA[phys ^ 1];
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+    if (!gwenesis_himem_handle)
+        return 0xFF;
+    unsigned int off = phys - gwenesis_rom_low_size;
+    unsigned char *base = gwenesis_himem_map_page(off >> 15);
+    if (!base)
+        return 0xFF;
+    return base[(off & 0x7FFF) ^ 1];
+#else
+    return 0xFF;
+#endif
+}
+
+unsigned int gwenesis_rom_read16_slow(unsigned int address)
+{
+    unsigned int phys = gwenesis_rom_map_phys(address);
+    if (phys >= gwenesis_rom_total_size)
+        return 0xFFFF;
+    if (phys < gwenesis_rom_low_size)
+        return *(unsigned short *)&GWENESIS_ROM_DATA[phys];
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+    if (!gwenesis_himem_handle)
+        return 0xFFFF;
+    unsigned int off = phys - gwenesis_rom_low_size;
+    unsigned char *base = gwenesis_himem_map_page(off >> 15);
+    if (!base)
+        return 0xFFFF;
+    return *(unsigned short *)&base[off & 0x7FFF];
+#else
+    return 0xFFFF;
+#endif
+}
+
+unsigned int gwenesis_rom_read32_slow(unsigned int address)
+{
+    return (gwenesis_fetch16_rom(address) << 16) | gwenesis_fetch16_rom(address + 2);
+}
 #else
 
 unsigned char *ROM_DATA; // 68K Main Program (uncompressed)
@@ -134,6 +232,20 @@ void load_cartridge(unsigned char *buffer, size_t size)
     // Copy file contents to CPU ROM memory
     #ifdef RETRO_GO
     GWENESIS_ROM_DATA = buffer;
+    gwenesis_rom_low_size = size;
+    gwenesis_rom_total_size = size;
+    gwenesis_ssf2_enabled = false;
+    gwenesis_rom_direct_limit = size;
+    for (int i = 0; i < 8; i++)
+        gwenesis_ssf2_banks[i] = i;
+    #ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+    gwenesis_himem_handle = NULL;
+    gwenesis_himem_range = NULL;
+    for (int i = 0; i < GWENESIS_HIMEM_SLOTS; i++) {
+        gwenesis_himem_tag[i] = 0xFFFFFFFFU;
+        gwenesis_himem_ptr[i] = NULL;
+    }
+    #endif
     #else
     ROM_DATA = realloc(ROM_DATA, (size & ~0xFFFF) + 0x10000); // 64KB align just in case
     memcpy(ROM_DATA, buffer, size);
@@ -177,6 +289,55 @@ void load_cartridge(unsigned char *buffer, size_t size)
     set_region();
 }
 
+#ifdef RETRO_GO
+void load_cartridge_himem(unsigned char *low_buffer, size_t low_size, size_t total_size, void *himem_handle, void *himem_range)
+{
+    if (!M68K_RAM)
+        M68K_RAM = rg_alloc(MAX_RAM_SIZE, MEM_FAST);
+    if (!ZRAM)
+        ZRAM = rg_alloc(MAX_Z80_RAM_SIZE, MEM_FAST);
+
+    memset(M68K_RAM, 0, MAX_RAM_SIZE);
+    memset(ZRAM, 0, MAX_Z80_RAM_SIZE);
+
+    z80_set_memory(ZRAM);
+    z80_pulse_reset();
+
+    GWENESIS_ROM_DATA = low_buffer;
+    gwenesis_rom_low_size = low_size;
+    gwenesis_rom_total_size = total_size;
+
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+    gwenesis_himem_handle = (esp_himem_handle_t)himem_handle;
+    gwenesis_himem_range = (esp_himem_rangehandle_t)himem_range;
+    for (int i = 0; i < GWENESIS_HIMEM_SLOTS; i++)
+    {
+        gwenesis_himem_tag[i] = 0xFFFFFFFFU;
+        gwenesis_himem_ptr[i] = NULL;
+    }
+#else
+    (void)himem_handle;
+    (void)himem_range;
+#endif
+
+    for (int i = 0; i < 8; i++)
+        gwenesis_ssf2_banks[i] = i;
+
+    if (total_size > 0x400000)
+    {
+        gwenesis_ssf2_enabled = true;
+        gwenesis_rom_direct_limit = 0x80000; // bank 0 stays direct
+    }
+    else
+    {
+        gwenesis_ssf2_enabled = false;
+        gwenesis_rom_direct_limit = low_size; // first 2 MB direct
+    }
+
+    set_region();
+}
+#endif
+
 #endif
 
 /******************************************************************************
@@ -217,6 +378,10 @@ void power_on() {
  *
  ******************************************************************************/
 void reset_emulation() {
+#ifdef RETRO_GO
+  for (int i = 0; i < 8; i++)
+    gwenesis_ssf2_banks[i] = i;
+#endif
   // Send a reset pulse to Z80 CPU
   z80_pulse_reset();
   // Send a reset pulse to Z80 M68K
@@ -370,6 +535,8 @@ static inline unsigned int gwenesis_bus_map_z80_address(unsigned int address) {
  ******************************************************************************/
 static inline unsigned int gwenesis_bus_map_io_address(unsigned int address)
 {
+  if ((address & 0xFF00) == 0x3000)
+    return TIME_CTRL;
   unsigned int range = (address & 0x1000) ;
   switch (range) {
   case 0:      return IO_CTRL;
@@ -562,6 +729,14 @@ static inline void gwenesis_bus_write_memory_8(unsigned int address,
   //TODO
     return;
 
+  case TIME_CTRL:
+    if ((address & 0xF0) == 0xF0 && (address & 1)) {
+      unsigned int slot = (address & 0x0E) >> 1;
+      if (slot >= 1 && slot <= 7)
+        gwenesis_ssf2_banks[slot] = value & 0x3F;
+    }
+    return;
+
   case TMSS_CTRL:
 
     if (tmss_state == 0) {
@@ -728,6 +903,8 @@ void gwenesis_bus_save_state() {
   saveGwenesisStateSetBuffer(state, "TMSS", TMSS, sizeof(TMSS));
   saveGwenesisStateSet(state, "tmss_state", tmss_state);
   saveGwenesisStateSet(state, "tmss_count", tmss_count);
+  if (gwenesis_ssf2_enabled)
+    saveGwenesisStateSetBuffer(state, "SSF2_BANKS", gwenesis_ssf2_banks, sizeof(gwenesis_ssf2_banks));
 }
 
 void gwenesis_bus_load_state() {
@@ -737,4 +914,6 @@ void gwenesis_bus_load_state() {
     saveGwenesisStateGetBuffer(state, "TMSS", TMSS, sizeof(TMSS));
     tmss_state = saveGwenesisStateGet(state, "tmss_state");
     tmss_count = saveGwenesisStateGet(state, "tmss_count");
+    if (gwenesis_ssf2_enabled)
+      saveGwenesisStateGetBuffer(state, "SSF2_BANKS", gwenesis_ssf2_banks, sizeof(gwenesis_ssf2_banks));
 }

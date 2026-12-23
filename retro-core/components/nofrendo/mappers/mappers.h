@@ -36,6 +36,7 @@ extern mapintf_t map34_intf;
 extern mapintf_t map40_intf;
 extern mapintf_t map41_intf;
 extern mapintf_t map42_intf;
+extern mapintf_t map43_intf;
 extern mapintf_t map44_intf;
 extern mapintf_t map45_intf;
 extern mapintf_t map46_intf;
@@ -43,7 +44,10 @@ extern mapintf_t map47_intf;
 extern mapintf_t map48_intf;
 extern mapintf_t map49_intf;
 extern mapintf_t map50_intf;
+extern mapintf_t map51_intf;
 extern mapintf_t map52_intf;
+extern mapintf_t map53_intf;
+extern mapintf_t map56_intf;
 extern mapintf_t map57_intf;
 extern mapintf_t map58_intf;
 extern mapintf_t map60_intf;
@@ -75,16 +79,21 @@ extern mapintf_t map91_intf;
 extern mapintf_t map93_intf;
 extern mapintf_t map94_intf;
 extern mapintf_t map95_intf;
+extern mapintf_t map96_intf;
 extern mapintf_t map99_intf;
+extern mapintf_t map105_intf;
 extern mapintf_t map112_intf;
 extern mapintf_t map113_intf;
 extern mapintf_t map114_intf;
+extern mapintf_t map117_intf;
 extern mapintf_t map118_intf;
 extern mapintf_t map119_intf;
+extern mapintf_t map120_intf;
 extern mapintf_t map133_intf;
 extern mapintf_t map140_intf;
 extern mapintf_t map142_intf;
 extern mapintf_t map148_intf;
+extern mapintf_t map149_intf;
 extern mapintf_t map151_intf;
 extern mapintf_t map152_intf;
 extern mapintf_t map154_intf;
@@ -98,18 +107,22 @@ extern mapintf_t map182_intf;
 extern mapintf_t map184_intf;
 extern mapintf_t map185_intf;
 extern mapintf_t map187_intf;
+extern mapintf_t map188_intf;
 extern mapintf_t map189_intf;
 extern mapintf_t map191_intf;
 extern mapintf_t map192_intf;
 extern mapintf_t map193_intf;
 extern mapintf_t map194_intf;
 extern mapintf_t map195_intf;
+extern mapintf_t map199_intf;
 extern mapintf_t map200_intf;
 extern mapintf_t map201_intf;
 extern mapintf_t map202_intf;
 extern mapintf_t map203_intf;
 extern mapintf_t map206_intf;
 extern mapintf_t map210_intf;
+extern mapintf_t map222_intf;
+extern mapintf_t map224_intf;
 extern mapintf_t map225_intf;
 extern mapintf_t map226_intf;
 extern mapintf_t map227_intf;
@@ -120,11 +133,14 @@ extern mapintf_t map231_intf;
 extern mapintf_t map232_intf;
 extern mapintf_t map233_intf;
 extern mapintf_t map234_intf;
+extern mapintf_t map235_intf;
 extern mapintf_t map240_intf;
 extern mapintf_t map241_intf;
 extern mapintf_t map243_intf;
+extern mapintf_t map244_intf;
 extern mapintf_t map245_intf;
 extern mapintf_t map246_intf;
+extern mapintf_t map251_intf;
 extern mapintf_t map254_intf;
 extern mapintf_t map255_intf;
 
@@ -164,6 +180,7 @@ static const mapintf_t *mappers[] =
     &map40_intf,
     &map41_intf,
     &map42_intf,
+    &map43_intf,
     &map44_intf,
     &map45_intf,
     &map46_intf,
@@ -171,7 +188,10 @@ static const mapintf_t *mappers[] =
     &map48_intf,
     &map49_intf,
     &map50_intf,
+    &map51_intf,
     &map52_intf,
+    &map53_intf,
+    &map56_intf,
     &map57_intf,
     &map58_intf,
     &map60_intf,
@@ -203,16 +223,21 @@ static const mapintf_t *mappers[] =
     &map93_intf,
     &map94_intf,
     &map95_intf,
+    &map96_intf,
     &map99_intf,
+    &map105_intf,
     &map112_intf,
     &map113_intf,
     &map114_intf,
+    &map117_intf,
     &map118_intf,
     &map119_intf,
+    &map120_intf,
     &map133_intf,
     &map140_intf,
     &map142_intf,
     &map148_intf,
+    &map149_intf,
     &map151_intf,
     &map152_intf,
     &map154_intf,
@@ -226,18 +251,22 @@ static const mapintf_t *mappers[] =
     &map184_intf,
     &map185_intf,
     &map187_intf,
+    &map188_intf,
     &map189_intf,
     &map191_intf,
     &map192_intf,
     &map193_intf,
     &map194_intf,
     &map195_intf,
+    &map199_intf,
     &map200_intf,
     &map201_intf,
     &map202_intf,
     &map203_intf,
     &map206_intf,
     &map210_intf,
+    &map222_intf,
+    &map224_intf,
     &map225_intf,
     &map226_intf,
     &map227_intf,
@@ -248,11 +277,14 @@ static const mapintf_t *mappers[] =
     &map232_intf,
     &map233_intf,
     &map234_intf,
+    &map235_intf,
     &map240_intf,
     &map241_intf,
     &map243_intf,
+    &map244_intf,
     &map245_intf,
     &map246_intf,
+    &map251_intf,
     &map254_intf,
     &map255_intf,
     NULL

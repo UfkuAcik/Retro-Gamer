@@ -3,6 +3,10 @@
 #include <stdlib.h>
 
 #include <gwenesis.h>
+#include <sdkconfig.h>
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+#include "esp32/himem.h"
+#endif
 
 #define AUDIO_SAMPLE_RATE (53267)
 #define AUDIO_BUFFER_LENGTH (AUDIO_SAMPLE_RATE / 60 + 1)
@@ -236,21 +240,166 @@ void app_main(void)
 
     RG_LOGI("Genesis start\n");
 
-    size_t rom_size;
-    void *rom_data;
+    size_t rom_size = 0;
+    void *rom_data = NULL;
 
     if (rg_extension_match(app->romPath, "zip"))
     {
         if (!rg_storage_unzip_file(app->romPath, NULL, &rom_data, &rom_size, RG_FILE_ALIGN_64KB))
-            RG_PANIC("ROM file unzipping failed!");
+        {
+            rg_gui_alert("ROM Load Error", "ROM file unzipping failed.\nReturning to Launcher.");
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+        }
+        RG_LOGI("load_cartridge(%p, %d)\n", rom_data, rom_size);
+        load_cartridge(rom_data, rom_size);
     }
-    else if (!rg_storage_read_file(app->romPath, &rom_data, &rom_size, RG_FILE_ALIGN_64KB))
+    else
     {
-        RG_PANIC("ROM load failed!");
-    }
+        FILE *fp = fopen(app->romPath, "rb");
+        if (!fp)
+        {
+            rg_gui_alert("ROM Load Error", "Failed to open ROM file.\nReturning to Launcher.");
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+        }
+        fseek(fp, 0, SEEK_END);
+        long fsize = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        if (fsize <= 0)
+        {
+            fclose(fp);
+            rg_gui_alert("ROM Load Error", "Invalid ROM file size.\nReturning to Launcher.");
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+        }
+        rom_size = (size_t)fsize;
 
-    RG_LOGI("load_cartridge(%p, %d)\n", rom_data, rom_size);
-    load_cartridge(rom_data, rom_size);
+        if (rom_size <= 0x280000)
+        {
+            fclose(fp);
+            if (!rg_storage_read_file(app->romPath, &rom_data, &rom_size, RG_FILE_ALIGN_64KB))
+            {
+                rg_gui_alert("ROM Load Error", "ROM load failed.\nReturning to Launcher.");
+                rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+                return;
+            }
+            RG_LOGI("load_cartridge(%p, %d)\n", rom_data, rom_size);
+            load_cartridge(rom_data, rom_size);
+        }
+        else
+        {
+#ifdef CONFIG_SPIRAM_BANKSWITCH_ENABLE
+            const size_t low_size = 0x200000; // 2.0 MB direct PSRAM
+            const size_t hi_size = ((rom_size - low_size) + (ESP_HIMEM_BLKSZ - 1)) & ~(ESP_HIMEM_BLKSZ - 1);
+            size_t himem_free = esp_himem_get_free_size();
+            RG_LOGI("Large MD ROM: %u B (low=%u, hi=%u, himem_free=%u)\n",
+                    (unsigned)rom_size, (unsigned)low_size, (unsigned)hi_size, (unsigned)himem_free);
+
+            if (hi_size > himem_free)
+            {
+                fclose(fp);
+                char msg[96];
+                snprintf(msg, sizeof(msg), "ROM is %.1f MB (max 6.2 MB with himem).\nReturning to Launcher.",
+                         (double)rom_size / (1024.0 * 1024.0));
+                rg_gui_alert("ROM Too Large", msg);
+                rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+                return;
+            }
+
+            unsigned char *low_buf = malloc(low_size);
+            if (!low_buf)
+            {
+                fclose(fp);
+                rg_gui_alert("ROM Load Error", "Out of PSRAM for ROM buffer.\nReturning to Launcher.");
+                rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+                return;
+            }
+
+            size_t got = fread(low_buf, 1, low_size, fp);
+            if (got != low_size)
+            {
+                free(low_buf);
+                fclose(fp);
+                rg_gui_alert("ROM Load Error", "Failed reading ROM header/low bank.\nReturning to Launcher.");
+                rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+                return;
+            }
+            for (size_t i = 0; i < low_size; i += 2)
+            {
+                unsigned char tmp = low_buf[i];
+                low_buf[i] = low_buf[i + 1];
+                low_buf[i + 1] = tmp;
+            }
+
+            esp_himem_handle_t himem_handle = NULL;
+            esp_himem_rangehandle_t himem_range = NULL;
+            if (esp_himem_alloc(hi_size, &himem_handle) != ESP_OK ||
+                esp_himem_alloc_map_range(8 * ESP_HIMEM_BLKSZ, &himem_range) != ESP_OK)
+            {
+                if (himem_handle)
+                    esp_himem_free(himem_handle);
+                free(low_buf);
+                fclose(fp);
+                rg_gui_alert("ROM Load Error", "Failed allocating himem for ROM.\nReturning to Launcher.");
+                rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+                return;
+            }
+
+            size_t remaining = rom_size - low_size;
+            for (size_t off = 0; off < hi_size; off += ESP_HIMEM_BLKSZ)
+            {
+                void *ptr = NULL;
+                if (esp_himem_map(himem_handle, himem_range, off, 0, ESP_HIMEM_BLKSZ, 0, &ptr) != ESP_OK || !ptr)
+                {
+                    esp_himem_free_map_range(himem_range);
+                    esp_himem_free(himem_handle);
+                    free(low_buf);
+                    fclose(fp);
+                    rg_gui_alert("ROM Load Error", "Failed mapping himem during load.\nReturning to Launcher.");
+                    rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+                    return;
+                }
+                unsigned char *dst = (unsigned char *)ptr;
+                size_t to_read = remaining > ESP_HIMEM_BLKSZ ? ESP_HIMEM_BLKSZ : remaining;
+                size_t n = to_read > 0 ? fread(dst, 1, to_read, fp) : 0;
+                if (n < ESP_HIMEM_BLKSZ)
+                    memset(dst + n, 0, ESP_HIMEM_BLKSZ - n);
+                if (n != to_read)
+                {
+                    esp_himem_unmap(himem_range, ptr, ESP_HIMEM_BLKSZ);
+                    esp_himem_free_map_range(himem_range);
+                    esp_himem_free(himem_handle);
+                    free(low_buf);
+                    fclose(fp);
+                    rg_gui_alert("ROM Load Error", "Short read loading ROM to himem.\nReturning to Launcher.");
+                    rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+                    return;
+                }
+                for (size_t i = 0; i < ESP_HIMEM_BLKSZ; i += 2)
+                {
+                    unsigned char tmp = dst[i];
+                    dst[i] = dst[i + 1];
+                    dst[i + 1] = tmp;
+                }
+                esp_himem_unmap(himem_range, ptr, ESP_HIMEM_BLKSZ);
+                remaining -= to_read;
+            }
+            fclose(fp);
+
+            RG_LOGI("load_cartridge_himem(%p, %u, %u)\n", low_buf, (unsigned)low_size, (unsigned)rom_size);
+            load_cartridge_himem(low_buf, low_size, rom_size, himem_handle, himem_range);
+#else
+            fclose(fp);
+            char msg[96];
+            snprintf(msg, sizeof(msg), "ROM is %.1f MB (exceeds 2.5 MB limit).\nReturning to Launcher.",
+                     (double)rom_size / (1024.0 * 1024.0));
+            rg_gui_alert("ROM Too Large", msg);
+            rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
+            return;
+#endif
+        }
+    }
     // free(rom_data); // load_cartridge takes ownership
 
     RG_LOGI("power_on()\n");

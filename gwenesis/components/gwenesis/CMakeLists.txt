@@ -1,6 +1,6 @@
 set(COMPONENT_SRCDIRS "src/bus src/cpus/M68K src/cpus/Z80 src/io src/savestate src/sound src/vdp")
 set(COMPONENT_ADD_INCLUDEDIRS ". src/bus src/cpus/M68K src/cpus/Z80 src/io src/savestate src/sound src/vdp")
-set(COMPONENT_REQUIRES "retro-go")
+set(COMPONENT_REQUIRES "retro-go" "esp_psram")
 set(COMPONENT_ADD_LDFRAGMENTS "linker.lf")
 register_component()
 rg_setup_compile_options(-O2 -Wno-incompatible-pointer-types)
