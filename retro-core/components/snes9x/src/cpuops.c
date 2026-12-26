@@ -2388,10 +2388,7 @@ static INLINE void CPUShutdown(void)
          if (IAPU.APUExecuting)
          {
             ICPU.CPUExecuting = false;
-            do
-            {
-               APU_EXECUTE1();
-            } while (APU.Cycles < CPU.NextEvent);
+            APUExecuteBatch(CPU.NextEvent - 1);
             ICPU.CPUExecuting = true;
          }
 #endif
@@ -2428,10 +2425,7 @@ static INLINE void ForceShutdown(void)
    if (IAPU.APUExecuting)
    {
       ICPU.CPUExecuting = false;
-      do
-      {
-         APU_EXECUTE1();
-      } while (APU.Cycles < CPU.NextEvent);
+      APUExecuteBatch(CPU.NextEvent - 1);
       ICPU.CPUExecuting = true;
    }
 #endif
@@ -3781,11 +3775,7 @@ static void OpCB(void)
       if (IAPU.APUExecuting)
       {
          ICPU.CPUExecuting = false;
-         do
-         {
-            APU_EXECUTE1();
-         }
-         while (APU.Cycles < CPU.NextEvent);
+         APUExecuteBatch(CPU.NextEvent - 1);
          ICPU.CPUExecuting = true;
       }
 #endif

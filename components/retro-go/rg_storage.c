@@ -430,18 +430,28 @@ bool rg_storage_scandir(const char *path, rg_scandir_cb_t *callback, void *arg, 
 
 int64_t rg_storage_get_free_space(const char *path)
 {
-    // Here we should translate the provided VFS path to the matching filesystem driver and drive
-    // But we don't. Instead we just assume it's drive 0 of the fatfs driver. Yay laziness.
+    int64_t free_bytes = -1;
+    if (rg_storage_get_info(NULL, &free_bytes))
+        return free_bytes;
+    return -1;
+}
+
+bool rg_storage_get_info(int64_t *total_bytes, int64_t *free_bytes)
+{
 #ifdef ESP_PLATFORM
     DWORD nclst;
     FATFS *fatfs;
-    if (f_getfree("0:", &nclst, &fatfs) == FR_OK)
+    if (f_getfree("0:", &nclst, &fatfs) == FR_OK && fatfs && fatfs->n_fatent >= 2)
     {
-        return (int64_t)nclst * fatfs->csize * fatfs->ssize;
+        int64_t cluster_bytes = (int64_t)fatfs->csize * (int64_t)fatfs->ssize;
+        if (total_bytes)
+            *total_bytes = (int64_t)(fatfs->n_fatent - 2) * cluster_bytes;
+        if (free_bytes)
+            *free_bytes = (int64_t)nclst * cluster_bytes;
+        return true;
     }
 #endif
-
-    return -1;
+    return false;
 }
 
 bool rg_storage_read_file(const char *path, void **data_out, size_t *data_len, uint32_t flags)

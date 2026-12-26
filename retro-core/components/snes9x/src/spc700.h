@@ -64,13 +64,15 @@ typedef struct
 
 void APUExecute(void);
 
+void APUExecuteBatch(int32_t target_cycles);
+
+#define APU_CATCHUP() \
+   do { if (IAPU.APUExecuting && APU.Cycles <= CPU.Cycles) APUExecuteBatch(CPU.Cycles); } while (0)
+
 #define APU_EXECUTE1() \
 APUExecute();
 
-#define APU_EXECUTE() \
-if (IAPU.APUExecuting) \
-    while (APU.Cycles <= CPU.Cycles) \
-      APUExecute();
+#define APU_EXECUTE() APU_CATCHUP()
 
 #endif
 #endif

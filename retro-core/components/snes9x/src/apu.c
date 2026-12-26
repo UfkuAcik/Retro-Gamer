@@ -94,6 +94,9 @@ void S9xResetAPU()
 
 uint8_t S9xAPUReadPort(int32_t Address)
 {
+   APU_CATCHUP();
+   if (!IAPU.APUExecuting && Settings.APUEnabled)
+      APU.Cycles = CPU.Cycles;
    IAPU.APUExecuting = Settings.APUEnabled;
    IAPU.WaitCounter++;
 
@@ -124,8 +127,11 @@ uint8_t S9xAPUReadPort(int32_t Address)
 
 void S9xAPUWritePort(int32_t Address, uint8_t Byte)
 {
+   APU_CATCHUP();
    Memory.FillRAM [Address] = Byte;
    IAPU.RAM [(Address & 3) + 0xf4] = Byte;
+   if (!IAPU.APUExecuting && Settings.APUEnabled)
+      APU.Cycles = CPU.Cycles;
    IAPU.APUExecuting = Settings.APUEnabled;
    IAPU.WaitCounter++;
 }

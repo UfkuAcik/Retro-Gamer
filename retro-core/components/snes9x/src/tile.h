@@ -16,13 +16,13 @@
        TileAddr += BG.NameSelect; \
     TileAddr &= 0xffff; \
     pCache = &BG.Buffer[(TileNumber = (TileAddr >> BG.TileShift)) << 6]; \
-    if (BG.Buffered [TileNumber] != (0x10|BG.Depth)) \
     { \
-      BG.Buffered[TileAddr >> 4] = BG.Buffered[TileAddr >> 5] = BG.Buffered[TileAddr >> 6] = false; \
-      BG.Buffered[TileNumber] = ConvertTile (pCache, TileAddr); \
+       uint8_t _tc = BG.Buffered[TileNumber]; \
+       if (!_tc) \
+          _tc = BG.Buffered[TileNumber] = ConvertTile(pCache, TileAddr); \
+       if (_tc == BLANK_TILE) \
+          return; \
     } \
-    if (BG.Buffered [TileNumber] == BLANK_TILE) \
-       return; \
     if (BG.DirectColourMode) \
        ScreenColors = &IPPU.DirectColors [((Tile >> 10) & BG.PaletteMask) << 8]; \
     else \

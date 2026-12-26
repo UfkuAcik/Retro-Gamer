@@ -97,9 +97,31 @@ static volatile bool soundTaskStop = false;
 static volatile bool soundTaskRunning = false;
 static volatile bool soundTaskPaused = false;
 static volatile bool soundTaskInPause = false;
+static int sound_pause_depth = 0;
+static int doom_session_gamma = -1;
+static bool resume_pending = false;
+
+void doom_pause_sound(bool pause)
+{
+    if (pause)
+    {
+        if (sound_pause_depth++ == 0)
+        {
+            soundTaskPaused = true;
+            for (int i = 0; i < 30 && soundTaskRunning && !soundTaskInPause; ++i)
+                rg_task_delay(10);
+        }
+    }
+    else
+    {
+        if (sound_pause_depth > 0 && --sound_pause_depth == 0)
+            soundTaskPaused = false;
+    }
+}
 
 static void stop_sound_task(void)
 {
+    sound_pause_depth = 0;
     soundTaskPaused = false;
     soundTaskStop = true;
     for (int i = 0; i < 50 && soundTaskRunning; ++i)
@@ -234,8 +256,8 @@ static const struct {int mask; int *key;} keymap[] = {
 #else
     {RG_KEY_MENU, &key_escape},
     {RG_KEY_OPTION, &key_map},
-#endif
     {RG_KEY_START, &key_use},
+#endif
     {RG_KEY_SELECT, &key_weapontoggle},
 };
 
@@ -618,7 +640,19 @@ void I_StartTic(void)
 {
     static int64_t last_time = 0;
     static int32_t prev_joystick = 0x0000;
-#ifndef RG_TARGET_OLIMEX_FABGL
+#ifdef RG_TARGET_OLIMEX_FABGL
+    static bool start_combo_suppressed = false;
+    if (resume_pending)
+    {
+        resume_pending = false;
+        rg_emu_load_state(app->saveSlot);
+        realtic_clock_rate = app->speed * 100;
+        R_InitInterpolation();
+        prev_joystick = rg_input_read_gamepad();
+        last_time = rg_system_timer();
+        return;
+    }
+#else
     static int32_t rg_menu_delay = 0;
 #endif
     uint32_t joystick = rg_input_read_gamepad();
@@ -628,9 +662,8 @@ void I_StartTic(void)
 #ifdef RG_TARGET_OLIMEX_FABGL
     if (joystick & (RG_KEY_MENU | RG_KEY_OPTION))
     {
-        soundTaskPaused = true;
-        for (int i = 0; i < 20 && soundTaskRunning && !soundTaskInPause; ++i)
-            rg_task_delay(10);
+        start_combo_suppressed = true;
+        doom_pause_sound(true);
         Z_FreeTags(PU_CACHE, PU_CACHE); // Reclaim cached lumps before opening OSD
         if (joystick & RG_KEY_MENU)
             rg_gui_game_menu();
@@ -641,13 +674,51 @@ void I_StartTic(void)
             open_doom_menu_pending = false;
             M_StartControlPanel();
         }
-        soundTaskPaused = false;
+        doom_pause_sound(false);
         realtic_clock_rate = app->speed * 100;
         R_InitInterpolation();
+        {
+            rg_kbd_event_t drain;
+            while (rg_input_pop_key_event(&drain)) {}
+        }
         prev_joystick = rg_input_read_gamepad();
+        if (!(prev_joystick & RG_KEY_START))
+            start_combo_suppressed = false;
         rg_system_tick(0);
         last_time = rg_system_timer();
         return;
+    }
+
+    if ((joystick & RG_KEY_START) && (joystick & RG_KEY_SELECT))
+        start_combo_suppressed = true;
+
+    // Keyboard shortcuts: 'M' toggles DOOM's built-in menu anytime; 'Enter' confirms inside menu
+    {
+        rg_kbd_event_t kev;
+        while (rg_input_pop_key_event(&kev))
+        {
+            if (!kev.pressed)
+                continue;
+            if (kev.scancode == 0x003A) // 'M' key -> toggle DOOM menu
+            {
+                event.type = ev_keydown;
+                event.data1 = key_escape;
+                D_PostEvent(&event);
+                event.type = ev_keyup;
+                event.data1 = key_escape;
+                D_PostEvent(&event);
+            }
+            else if (menuactive && (kev.scancode == 0x005A || kev.scancode == 0x015A)) // Enter -> confirm in menu
+            {
+                start_combo_suppressed = true;
+                event.type = ev_keydown;
+                event.data1 = key_enter;
+                D_PostEvent(&event);
+                event.type = ev_keyup;
+                event.data1 = key_enter;
+                D_PostEvent(&event);
+            }
+        }
     }
 #else
     // Long press on menu will open retro-go's menu if needed, instead of DOOM's.
@@ -685,15 +756,23 @@ void I_StartTic(void)
                 D_PostEvent(&event);
             }
         }
-    #ifdef RG_TARGET_OLIMEX_FABGL
-        if (menuactive && (changed & RG_KEY_START))
+    }
+#ifdef RG_TARGET_OLIMEX_FABGL
+    // Single Start tap toggles DOOM's built-in menu; Select+Start opens Retro-Gamer OSD instead.
+    if (!(joystick & RG_KEY_START) && (prev_joystick & RG_KEY_START))
+    {
+        if (!start_combo_suppressed)
         {
-            event.type = (joystick & RG_KEY_START) ? ev_keydown : ev_keyup;
-            event.data1 = key_enter;
+            event.type = ev_keydown;
+            event.data1 = key_escape;
+            D_PostEvent(&event);
+            event.type = ev_keyup;
+            event.data1 = key_escape;
             D_PostEvent(&event);
         }
-    #endif
+        start_combo_suppressed = false;
     }
+#endif
 
     rg_system_tick(rg_system_timer() - last_time);
     last_time = rg_system_timer();
@@ -706,7 +785,7 @@ void I_Init(void)
     snd_samplerate = AUDIO_SAMPLE_RATE;
     snd_MusicVolume = 15;
     snd_SfxVolume = 15;
-    usegamma = rg_settings_get_number(NS_APP, SETTING_GAMMA, 0);
+    usegamma = (doom_session_gamma >= 0) ? doom_session_gamma : rg_settings_get_number(NS_APP, SETTING_GAMMA, 0);
 }
 
 static bool screenshot_handler(const char *filename, int width, int height)
@@ -717,14 +796,30 @@ static bool screenshot_handler(const char *filename, int width, int height)
 
 static bool save_state_handler(const char *filename)
 {
-    rg_gui_alert("Not implemented", "Please use the in-game menu");
-    return false;
+    if (gamestate != GS_LEVEL)
+    {
+        rg_gui_alert("Cannot Save", "Start a level before saving state.");
+        return false;
+    }
+    char dir[RG_PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", filename);
+    char *slash = strrchr(dir, '/');
+    if (slash)
+    {
+        *slash = '\0';
+        rg_storage_mkdir(dir);
+    }
+    char desc[SAVEDESCLEN];
+    snprintf(desc, sizeof(desc), "OSD E%d M%d", gameepisode, gamemap);
+    return G_SaveStateToPath(filename, desc);
 }
 
 static bool load_state_handler(const char *filename)
 {
-    rg_gui_alert("Not implemented", "Please use the in-game menu");
-    return false;
+    bool ok = G_LoadStateFromPath(filename);
+    if (ok)
+        R_InitInterpolation();
+    return ok;
 }
 
 static bool reset_handler(bool hard)
@@ -831,20 +926,23 @@ void app_main()
 #endif
 
 #ifdef RG_TARGET_OLIMEX_FABGL
+    doom_session_gamma = -1;
+    resume_pending = (app->bootFlags & RG_BOOT_RESUME) != 0;
+    rg_storage_mkdir(RG_BASE_PATH_SAVES "/doom");
     rg_display_clear(C_BLACK);
     rg_input_wait_for_key(RG_KEY_ALL, false, 500);
     if (rg_gui_confirm("DOOM Recommended Settings",
                        "Apply recommended DOOM settings?\n"
+                       "(Session only - not permanent)\n"
                        "VGA Dithering: On\n"
                        "Gamma Boost: 3/9\n"
                        "CRT TV: Off", true))
     {
-        rg_display_set_dithering(true);
+        rg_display_set_dithering_session(true);
         if (rg_display_get_crt_mode() != RG_CRT_OFF)
-            rg_display_set_crt_mode(RG_CRT_OFF);
-        rg_settings_set_number(NS_APP, SETTING_GAMMA, 3);
+            rg_display_set_crt_mode_session(RG_CRT_OFF);
+        doom_session_gamma = 3;
         usegamma = 3;
-        rg_settings_commit();
     }
     rg_display_sync(true);
     rg_display_clear(C_BLACK);

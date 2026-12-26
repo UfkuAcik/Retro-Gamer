@@ -14,7 +14,6 @@ void S9xMainLoop()
 {
    do
    {
-      APU_EXECUTE();
       if (CPU.Flags)
       {
          if (CPU.Flags & NMI_FLAG)
@@ -62,6 +61,9 @@ void S9xMainLoop()
          S9xDoHBlankProcessing();
    } while(true);
 
+#ifndef USE_BLARGG_APU
+   APU_CATCHUP();
+#endif
    ICPU.Registers.PC = CPU.PC - CPU.PCBase;
 #ifndef USE_BLARGG_APU
    IAPU.Registers.PC = IAPU.PC - IAPU.RAM;
@@ -100,11 +102,15 @@ void S9xDoHBlankProcessing()
    switch (CPU.WhichEvent)
    {
    case HBLANK_START_EVENT:
+#ifndef USE_BLARGG_APU
+      APU_CATCHUP();
+#endif
       if (IPPU.HDMA && CPU.V_Counter <= PPU.ScreenHeight)
          IPPU.HDMA = S9xDoHDMA(IPPU.HDMA);
       break;
    case HBLANK_END_EVENT:
 #ifndef USE_BLARGG_APU
+      APU_CATCHUP();
       CPU.Cycles -= Settings.H_Max;
       if (IAPU.APUExecuting)
          APU.Cycles -= Settings.H_Max;
@@ -184,6 +190,8 @@ void S9xDoHBlankProcessing()
             IAPU.RAM [0xff] = (IAPU.RAM [0xff] + 1) & 0xf;
             APU.Timer [2] -= APU.TimerTarget [2];
             IAPU.WaitCounter++;
+            if (!IAPU.APUExecuting)
+               APU.Cycles = CPU.Cycles;
             IAPU.APUExecuting = true;
          }
       }
@@ -197,6 +205,8 @@ void S9xDoHBlankProcessing()
                IAPU.RAM [0xfd] = (IAPU.RAM [0xfd] + 1) & 0xf;
                APU.Timer [0] = 0;
                IAPU.WaitCounter++;
+               if (!IAPU.APUExecuting)
+                  APU.Cycles = CPU.Cycles;
                IAPU.APUExecuting = true;
             }
          }
@@ -208,6 +218,8 @@ void S9xDoHBlankProcessing()
                IAPU.RAM [0xfe] = (IAPU.RAM [0xfe] + 1) & 0xf;
                APU.Timer [1] = 0;
                IAPU.WaitCounter++;
+               if (!IAPU.APUExecuting)
+                  APU.Cycles = CPU.Cycles;
                IAPU.APUExecuting = true;
             }
          }

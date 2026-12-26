@@ -285,7 +285,8 @@ static void system_monitor_task(void *arg)
             // We don't fully go back to 0 frameskip because if we dip below 95% once, we're clearly
             // borderline in power and going back to 0 is just asking for stuttering...
         #ifdef RG_TARGET_OLIMEX_FABGL
-            if (speed > 99.f && statistics.busyPercent < 75.f && app.frameskip > 0)
+            if (speed > 99.f && ((app.frameskip > 1 && statistics.busyPercent < 84.f) ||
+                                 (app.frameskip == 1 && statistics.busyPercent < 72.f)))
         #else
             if (speed > 99.f && statistics.busyPercent < 85.f && app.frameskip > 1)
         #endif

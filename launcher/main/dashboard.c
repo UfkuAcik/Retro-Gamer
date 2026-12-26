@@ -58,6 +58,10 @@ typedef enum
     HIT_WIFI_BAR,
     HIT_BT_BAR,
     HIT_SETTINGS_BTN,
+    HIT_SD_BAR,
+    HIT_MEM_BAR,
+    HIT_CLOCK_BAR,
+    HIT_DATE_BAR,
     HIT_SEARCH_BOX,
     HIT_SEARCH_CLEAR,
     HIT_ART_BOX,
@@ -111,6 +115,7 @@ static struct
     bool webui_enabled;
     int64_t last_clock_refresh_us;
     int last_tm_min;
+    int last_tm_day;
     int last_net_state;
     char last_ip[16];
     bool last_sd_ok;
@@ -121,6 +126,11 @@ static struct
     // Double-click tracking
     int last_click_row;
     int64_t last_click_us;
+
+    // Idle console-art animation
+    uint32_t art_anim_tick;
+    int64_t last_art_anim_us;
+    int64_t last_input_us;
 } s_dash;
 
 /* ---------------- Helpers ---------------- */
@@ -591,11 +601,29 @@ static rg_gui_event_t set_kbd_cb(rg_gui_option_t *option, rg_gui_event_t event)
 static rg_gui_event_t set_volume_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
     int lvl = rg_audio_get_volume();
-    if (event == RG_DIALOG_PREV) lvl -= 5;
-    else if (event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER) lvl = (lvl >= 100) ? 0 : lvl + 5;
-    lvl -= (lvl % 5);
+    if (event == RG_DIALOG_PREV)
+    {
+        if (lvl > 100)
+        {
+            lvl = ((lvl - 1) / 25) * 25;
+            if (lvl < 100) lvl = 100;
+        }
+        else
+        {
+            lvl = ((lvl - 1) / 5) * 5;
+        }
+    }
+    else if (event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
+    {
+        if (lvl >= 300)
+            lvl = (event == RG_DIALOG_ENTER) ? 0 : 300;
+        else if (lvl < 100)
+            lvl = ((lvl / 5) + 1) * 5;
+        else
+            lvl = ((lvl / 25) + 1) * 25;
+    }
     if (lvl < 0) lvl = 0;
-    if (lvl > 100) lvl = 100;
+    if (lvl > 300) lvl = 300;
     if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
         rg_audio_set_volume(lvl);
     sprintf(option->value, "%d%%", rg_audio_get_volume());
@@ -653,6 +681,185 @@ static rg_gui_event_t set_tz_cb(rg_gui_option_t *option, rg_gui_event_t event)
     return RG_DIALOG_VOID;
 }
 
+static void format_size_human(int64_t bytes, char *out, size_t out_len)
+{
+    if (bytes < 0)
+        snprintf(out, out_len, "N/A");
+    else if (bytes >= (int64_t)1024 * 1024 * 1024)
+        snprintf(out, out_len, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+    else if (bytes >= 1024 * 1024)
+        snprintf(out, out_len, "%.1f MB", bytes / (1024.0 * 1024.0));
+    else
+        snprintf(out, out_len, "%d KB", (int)RG_MAX(0, bytes / 1024));
+}
+
+static void open_storage_info_modal(void)
+{
+    bool sd_ok = rg_storage_ready();
+    int64_t sd_total = -1, sd_free = -1;
+    if (sd_ok)
+        rg_storage_get_info(&sd_total, &sd_free);
+
+    char total_s[24], free_s[24], used_s[32], roms_s[24], psram_s[32], dram_s[32];
+    format_size_human(sd_total, total_s, sizeof(total_s));
+    format_size_human(sd_free, free_s, sizeof(free_s));
+    if (sd_total > 0 && sd_free >= 0)
+    {
+        int64_t used = sd_total - sd_free;
+        char u_tmp[20];
+        format_size_human(used, u_tmp, sizeof(u_tmp));
+        int pct = (int)((used * 100) / sd_total);
+        snprintf(used_s, sizeof(used_s), "%s (%d%%)", u_tmp, pct);
+    }
+    else
+    {
+        strcpy(used_s, "N/A");
+    }
+
+    rg_stats_t st = rg_system_get_stats();
+    snprintf(roms_s, sizeof(roms_s), "%d games", s_dash.total_rom_count);
+    snprintf(psram_s, sizeof(psram_s), "%.2f / %.2f MB",
+             st.freeMemoryExt / (1024.0 * 1024.0),
+             st.totalMemoryExt / (1024.0 * 1024.0));
+    snprintf(dram_s, sizeof(dram_s), "%d / %d KB",
+             (int)(st.freeMemoryInt / 1024),
+             (int)(st.totalMemoryInt / 1024));
+
+    const rg_gui_option_t info_opts[] = {
+        {0, "SD Card",     sd_ok ? "Mounted" : "Not Ready", RG_DIALOG_FLAG_NORMAL, NULL},
+        {0, "SD Capacity", total_s, RG_DIALOG_FLAG_NORMAL, NULL},
+        {0, "SD Used",     used_s,  RG_DIALOG_FLAG_NORMAL, NULL},
+        {0, "SD Free",     free_s,  RG_DIALOG_FLAG_NORMAL, NULL},
+        {0, "ROM Library", roms_s,  RG_DIALOG_FLAG_NORMAL, NULL},
+        RG_DIALOG_SEPARATOR,
+        {0, "Free PSRAM",  psram_s, RG_DIALOG_FLAG_NORMAL, NULL},
+        {0, "Free DRAM",   dram_s,  RG_DIALOG_FLAG_NORMAL, NULL},
+        RG_DIALOG_SEPARATOR,
+        {1, "Close",       NULL,    RG_DIALOG_FLAG_NORMAL, NULL},
+        RG_DIALOG_END,
+    };
+
+    rg_gui_dialog("Storage & Memory", info_opts, 0);
+    mark_dirty(true);
+}
+
+static struct tm s_dt_edit;
+
+static int days_in_month(int year, int mon1)
+{
+    static const int dim[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (mon1 < 1 || mon1 > 12) return 31;
+    int d = dim[mon1 - 1];
+    if (mon1 == 2 && ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)))
+        d = 29;
+    return d;
+}
+
+static void clamp_dt_day(void)
+{
+    int maxd = days_in_month(s_dt_edit.tm_year + 1900, s_dt_edit.tm_mon + 1);
+    if (s_dt_edit.tm_mday < 1) s_dt_edit.tm_mday = 1;
+    if (s_dt_edit.tm_mday > maxd) s_dt_edit.tm_mday = maxd;
+}
+
+static rg_gui_event_t dt_year_cb(rg_gui_option_t *opt, rg_gui_event_t ev)
+{
+    int y = s_dt_edit.tm_year + 1900;
+    if (ev == RG_DIALOG_PREV) y = (y <= 2024) ? 2035 : y - 1;
+    else if (ev == RG_DIALOG_NEXT || ev == RG_DIALOG_ENTER) y = (y >= 2035) ? 2024 : y + 1;
+    s_dt_edit.tm_year = y - 1900;
+    clamp_dt_day();
+    snprintf(opt->value, 31, "%04d", y);
+    return (ev == RG_DIALOG_PREV || ev == RG_DIALOG_NEXT || ev == RG_DIALOG_ENTER) ? RG_DIALOG_REDRAW : RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t dt_mon_cb(rg_gui_option_t *opt, rg_gui_event_t ev)
+{
+    int m = s_dt_edit.tm_mon + 1;
+    if (ev == RG_DIALOG_PREV) m = (m <= 1) ? 12 : m - 1;
+    else if (ev == RG_DIALOG_NEXT || ev == RG_DIALOG_ENTER) m = (m >= 12) ? 1 : m + 1;
+    s_dt_edit.tm_mon = m - 1;
+    clamp_dt_day();
+    snprintf(opt->value, 31, "%02d", m);
+    return (ev == RG_DIALOG_PREV || ev == RG_DIALOG_NEXT || ev == RG_DIALOG_ENTER) ? RG_DIALOG_REDRAW : RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t dt_day_cb(rg_gui_option_t *opt, rg_gui_event_t ev)
+{
+    int maxd = days_in_month(s_dt_edit.tm_year + 1900, s_dt_edit.tm_mon + 1);
+    int d = s_dt_edit.tm_mday;
+    if (ev == RG_DIALOG_PREV) d = (d <= 1) ? maxd : d - 1;
+    else if (ev == RG_DIALOG_NEXT || ev == RG_DIALOG_ENTER) d = (d >= maxd) ? 1 : d + 1;
+    s_dt_edit.tm_mday = d;
+    snprintf(opt->value, 31, "%02d", d);
+    return (ev == RG_DIALOG_PREV || ev == RG_DIALOG_NEXT || ev == RG_DIALOG_ENTER) ? RG_DIALOG_REDRAW : RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t dt_hour_cb(rg_gui_option_t *opt, rg_gui_event_t ev)
+{
+    int h = s_dt_edit.tm_hour;
+    if (ev == RG_DIALOG_PREV) h = (h <= 0) ? 23 : h - 1;
+    else if (ev == RG_DIALOG_NEXT || ev == RG_DIALOG_ENTER) h = (h >= 23) ? 0 : h + 1;
+    s_dt_edit.tm_hour = h;
+    snprintf(opt->value, 31, "%02d", h);
+    return (ev == RG_DIALOG_PREV || ev == RG_DIALOG_NEXT || ev == RG_DIALOG_ENTER) ? RG_DIALOG_REDRAW : RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t dt_min_cb(rg_gui_option_t *opt, rg_gui_event_t ev)
+{
+    int mn = s_dt_edit.tm_min;
+    if (ev == RG_DIALOG_PREV) mn = (mn <= 0) ? 59 : mn - 1;
+    else if (ev == RG_DIALOG_NEXT || ev == RG_DIALOG_ENTER) mn = (mn >= 59) ? 0 : mn + 1;
+    s_dt_edit.tm_min = mn;
+    snprintf(opt->value, 31, "%02d", mn);
+    return (ev == RG_DIALOG_PREV || ev == RG_DIALOG_NEXT || ev == RG_DIALOG_ENTER) ? RG_DIALOG_REDRAW : RG_DIALOG_VOID;
+}
+
+static void open_datetime_modal(void)
+{
+    time_t now = time(NULL);
+    struct tm *cur = localtime(&now);
+    if (cur && cur->tm_year + 1900 >= 2024)
+        s_dt_edit = *cur;
+    else
+    {
+        memset(&s_dt_edit, 0, sizeof(s_dt_edit));
+        s_dt_edit.tm_year = 2026 - 1900;
+        s_dt_edit.tm_mon  = 0;
+        s_dt_edit.tm_mday = 1;
+        s_dt_edit.tm_hour = 12;
+        s_dt_edit.tm_min  = 0;
+    }
+
+    const rg_gui_option_t dt_opts[] = {
+        {1, "Year",   "-", RG_DIALOG_FLAG_NORMAL, &dt_year_cb},
+        {2, "Month",  "-", RG_DIALOG_FLAG_NORMAL, &dt_mon_cb},
+        {3, "Day",    "-", RG_DIALOG_FLAG_NORMAL, &dt_day_cb},
+        {4, "Hour",   "-", RG_DIALOG_FLAG_NORMAL, &dt_hour_cb},
+        {5, "Minute", "-", RG_DIALOG_FLAG_NORMAL, &dt_min_cb},
+        RG_DIALOG_SEPARATOR,
+        {10, "Apply & Save", NULL, RG_DIALOG_FLAG_NORMAL, NULL},
+        {0,  "Cancel",       NULL, RG_DIALOG_FLAG_NORMAL, NULL},
+        RG_DIALOG_END,
+    };
+
+    if ((int)rg_gui_dialog("Set Date & Time", dt_opts, 0) == 10)
+    {
+        s_dt_edit.tm_sec = 0;
+        s_dt_edit.tm_isdst = -1;
+        time_t new_t = mktime(&s_dt_edit);
+        if (new_t > 0)
+        {
+            struct timeval tv = {.tv_sec = new_t, .tv_usec = 0};
+            settimeofday(&tv, NULL);
+            rg_system_save_time();
+        }
+        s_dash.last_tm_min = -1;
+        s_dash.last_tm_day = -1;
+    }
+    mark_dirty(true);
+}
+
 static void open_bt_gamepad_menu(void)
 {
     rg_gui_bt_gamepad_menu();
@@ -673,6 +880,8 @@ static void open_settings_modal(void)
     #endif
         {7, "Startup App",        "-", RG_DIALOG_FLAG_NORMAL, &set_startup_cb},
         RG_DIALOG_SEPARATOR,
+        {16, "Set Date & Time...",           NULL, RG_DIALOG_FLAG_NORMAL, NULL},
+        {17, "Storage & Memory Info...",     NULL, RG_DIALOG_FLAG_NORMAL, NULL},
         {14, "BT & 2P Gamepads...",          NULL, RG_DIALOG_FLAG_NORMAL, NULL},
         {10, "Wi-Fi Settings...",            NULL, RG_DIALOG_FLAG_NORMAL, NULL},
         {13, "Advanced System Options...",   NULL, RG_DIALOG_FLAG_NORMAL, NULL},
@@ -682,7 +891,15 @@ static void open_settings_modal(void)
     };
 
     int sel = (int)rg_gui_dialog("Retro-Gamer Settings", options, 0);
-    if (sel == 14)
+    if (sel == 16)
+    {
+        open_datetime_modal();
+    }
+    else if (sel == 17)
+    {
+        open_storage_info_modal();
+    }
+    else if (sel == 14)
     {
         open_bt_gamepad_menu();
     }
@@ -897,13 +1114,13 @@ static void draw_topbar(rg_ui_canvas_t *c, const rg_ui_theme_t *t)
     rg_ui_draw_hline(c, 0, 19, 320, t->border);
 
     // Logo / Brand name
-    rg_ui_draw_text(c, 3, 6, 65, "RETRO-GAMER", t->accent, RG_UI_ALIGN_LEFT);
+    rg_ui_draw_text(c, 2, 6, 65, "RETRO-GAMER", t->accent, RG_UI_ALIGN_LEFT);
 
-    // Mode pills: All / Fav / Recent
+    // Mode pills: All / Fav / Recent (x=69..152)
     struct { const char *txt; int x; int w; view_mode_t mode; dash_hit_t hit; } tabs[3] = {
-        {"All",    70,  24, VIEW_MODE_ALL,    HIT_TAB_ALL},
-        {"Fav",    96,  26, VIEW_MODE_FAV,    HIT_TAB_FAV},
-        {"Recent", 124, 41, VIEW_MODE_RECENT, HIT_TAB_REC},
+        {"All",    69,  21, VIEW_MODE_ALL,    HIT_TAB_ALL},
+        {"Fav",    91,  22, VIEW_MODE_FAV,    HIT_TAB_FAV},
+        {"Recent", 114, 39, VIEW_MODE_RECENT, HIT_TAB_REC},
     };
     for (int i = 0; i < 3; ++i)
     {
@@ -916,58 +1133,65 @@ static void draw_topbar(rg_ui_canvas_t *c, const rg_ui_theme_t *t)
         rg_ui_draw_text(c, tabs[i].x, 6, tabs[i].w, tabs[i].txt, fg, RG_UI_ALIGN_CENTER);
     }
 
-    // Wi-Fi & IP pill (x=166..229)
+    // Right status tray: contiguous boxed pills (y=3, h=13, 1px gap between pills)
+    // 1. Wi-Fi pill (x=158..181, green=connected, yellow=connecting, red=off)
     rg_network_t net = rg_network_get_info();
     bool wifi_hov = (s_dash.hover_id == HIT_WIFI_BAR);
-    if (wifi_hov)
-        rg_ui_fill_pill(c, 166, 3, 63, 13, t->bg_hover, t->border_dim, true);
     uint16_t wcol = (net.state == RG_NETWORK_CONNECTED) ? t->ok :
-                    (net.state == RG_NETWORK_CONNECTING ? t->warn : t->text_muted);
-    rg_ui_draw_icon8(c, 167, 6, 8, 8, ICON_UI_WIFI, wcol);
+                    (net.state == RG_NETWORK_CONNECTING ? t->warn : t->danger);
+    rg_ui_fill_pill(c, 158, 3, 24, 13, wifi_hov ? t->accent : t->bg_card, wcol, !wifi_hov);
+    rg_ui_draw_text_micro(c, 158, 7, 24, "WiFi", wifi_hov ? t->accent_fg : wcol, RG_UI_ALIGN_CENTER);
 
-    char net_txt[24];
-    if (net.state == RG_NETWORK_CONNECTED)
-        snprintf(net_txt, sizeof(net_txt), "%s", net.ip_addr);
-    else if (net.state == RG_NETWORK_CONNECTING)
-        strcpy(net_txt, "Conn...");
-    else
-        strcpy(net_txt, "WiFi:Off");
-    rg_ui_draw_text_micro(c, 176, 7, 52, net_txt, wcol, RG_UI_ALIGN_LEFT);
-
-    // Bluetooth Gamepad pill (x=231..246)
+    // 2. BT pill (x=183..199)
     rg_bt_status_t bt;
     rg_bt_gamepad_get_status(&bt);
     bool bt_hov = (s_dash.hover_id == HIT_BT_BAR);
     uint16_t btcol = bt.connected_count ? t->ok : (bt.scanning ? t->warn : t->text_muted);
-    uint16_t btbrd = bt.connected_count ? t->ok : (bt.scanning ? t->warn : t->border_dim);
+    uint16_t btbrd = bt.connected_count ? t->ok : (bt.scanning ? t->warn : t->text_sec);
     char bt_lbl[6];
     if (bt.connected_count >= 2)      strcpy(bt_lbl, "BT2");
     else if (bt.connected_count == 1) strcpy(bt_lbl, "BT1");
     else                              strcpy(bt_lbl, "BT");
-    rg_ui_fill_pill(c, 231, 4, 15, 11, bt_hov ? t->accent : t->bg_card, btbrd, !bt_hov);
-    rg_ui_draw_text_micro(c, 231, 7, 15, bt_lbl, bt_hov ? t->accent_fg : btcol, RG_UI_ALIGN_CENTER);
+    rg_ui_fill_pill(c, 183, 3, 17, 13, bt_hov ? t->accent : t->bg_card, btbrd, !bt_hov);
+    rg_ui_draw_text_micro(c, 183, 7, 17, bt_lbl, bt_hov ? t->accent_fg : btcol, RG_UI_ALIGN_CENTER);
 
-    // SD Card badge (x=248..263)
+    // 3. SD card pill (x=201..214) -> Storage & Memory Info
     bool sd_ok = rg_storage_ready();
-    rg_ui_fill_pill(c, 248, 4, 15, 11, t->bg_card, sd_ok ? t->ok : t->danger, true);
-    rg_ui_draw_text_micro(c, 248, 7, 15, "SD", sd_ok ? t->ok : t->danger, RG_UI_ALIGN_CENTER);
+    bool sd_hov = (s_dash.hover_id == HIT_SD_BAR);
+    uint16_t sd_col = sd_ok ? t->ok : t->danger;
+    rg_ui_fill_pill(c, 201, 3, 14, 13, sd_hov ? t->accent : t->bg_card, sd_col, !sd_hov);
+    rg_ui_draw_text_micro(c, 201, 7, 14, "SD", sd_hov ? t->accent_fg : sd_col, RG_UI_ALIGN_CENTER);
 
-    // PSRAM free indicator (x=265..282)
+    // 4. PSRAM free pill (x=216..236, green/yellow/red) -> Storage & Memory Info
     rg_stats_t stats = rg_system_get_stats();
+    float free_mb = stats.freeMemoryExt / (1024.0f * 1024.0f);
+    uint16_t mcol = (free_mb >= 1.5f) ? t->ok : ((free_mb >= 0.8f) ? t->warn : t->danger);
+    bool mem_hov = (s_dash.hover_id == HIT_MEM_BAR);
     char mem_txt[12];
-    snprintf(mem_txt, sizeof(mem_txt), "%.1fM", stats.freeMemoryExt / (1024.0f * 1024.0f));
-    rg_ui_draw_text_micro(c, 265, 7, 17, mem_txt, t->text_sec, RG_UI_ALIGN_CENTER);
+    snprintf(mem_txt, sizeof(mem_txt), "%.1fM", free_mb);
+    rg_ui_fill_pill(c, 216, 3, 21, 13, mem_hov ? t->accent : t->bg_card, mcol, !mem_hov);
+    rg_ui_draw_text_micro(c, 216, 7, 21, mem_txt, mem_hov ? t->accent_fg : mcol, RG_UI_ALIGN_CENTER);
 
-    // Live NTP Clock (x=284..305)
+    // 5. Time pill (x=238..263, always crisp gray box) -> Set Date & Time
     time_t now = time(NULL);
     struct tm *tm_info = localtime(&now);
+    bool clk_hov = (s_dash.hover_id == HIT_CLOCK_BAR);
     char clk[16];
     snprintf(clk, sizeof(clk), "%02d:%02d", tm_info->tm_hour, tm_info->tm_min);
-    rg_ui_draw_text_micro(c, 284, 7, 21, clk, t->text_pri, RG_UI_ALIGN_RIGHT);
+    rg_ui_fill_pill(c, 238, 3, 26, 13, clk_hov ? t->accent : t->bg_card, t->text_sec, !clk_hov);
+    rg_ui_draw_text_micro(c, 238, 7, 26, clk, clk_hov ? t->accent_fg : t->text_pri, RG_UI_ALIGN_CENTER);
 
-    // Settings gear button (x=307..318)
+    // 6. Date pill GG/AA/YY (x=265..305, always crisp gray box) -> Set Date & Time
+    bool dt_hov = (s_dash.hover_id == HIT_DATE_BAR);
+    char dt[32];
+    int yr2 = (tm_info->tm_year >= 0 ? tm_info->tm_year : 0) % 100;
+    snprintf(dt, sizeof(dt), "%02d/%02d/%02d", tm_info->tm_mday, tm_info->tm_mon + 1, yr2);
+    rg_ui_fill_pill(c, 265, 3, 41, 13, dt_hov ? t->accent : t->bg_card, t->text_sec, !dt_hov);
+    rg_ui_draw_text_micro(c, 265, 7, 41, dt, dt_hov ? t->accent_fg : t->text_pri, RG_UI_ALIGN_CENTER);
+
+    // 7. Settings gear pill (x=307..317, crisp gray box)
     bool gear_hov = (s_dash.hover_id == HIT_SETTINGS_BTN);
-    rg_ui_fill_pill(c, 307, 3, 11, 13, gear_hov ? t->accent : t->bg_card, t->border_dim, !gear_hov);
+    rg_ui_fill_pill(c, 307, 3, 11, 13, gear_hov ? t->accent : t->bg_card, t->text_sec, !gear_hov);
     rg_ui_draw_icon8(c, 309, 6, 8, 8, ICON_UI_GEAR, gear_hov ? t->accent_fg : t->text_sec);
 }
 
@@ -1172,7 +1396,7 @@ static void draw_detail_panel(rg_ui_canvas_t *c, const rg_ui_theme_t *t)
     {
         rg_ui_draw_frame(c, 211, 27, 103, 91, t->border_dim, t->bg_input, true);
         retro_app_t *cur_app = (s_dash.sys_index >= 0) ? applications_get(s_dash.sys_index) : NULL;
-        console_art_draw(c, 213, 29, 99, 87, cur_app ? cur_app->short_name : NULL, t, NULL);
+        console_art_draw(c, 213, 29, 99, 87, cur_app ? cur_app->short_name : NULL, t, NULL, s_dash.art_anim_tick);
         rg_ui_draw_text_micro(c, 213, 130, 99, "Select a system", t->text_muted, RG_UI_ALIGN_CENTER);
         return;
     }
@@ -1185,7 +1409,8 @@ static void draw_detail_panel(rg_ui_canvas_t *c, const rg_ui_theme_t *t)
     {
         rg_ui_draw_frame(c, 211, 27, 103, 91, t->border_dim, t->bg_input, true);
         console_art_draw(c, 213, 29, 99, 87, it->sys_name, t,
-                         it->kind == ITEM_PARENT_DIR ? "Parent Folder" : "Folder");
+                         it->kind == ITEM_PARENT_DIR ? "Parent Folder" : "Folder",
+                         s_dash.art_anim_tick);
         rg_ui_draw_text_wrapped(c, 211, 125, 103, 9, 2, lbl, t->text_pri);
         rg_ui_fill_pill(c, 211, 169, 103, 20, s_dash.hover_id == HIT_BTN_PRIMARY ? t->accent : t->bg_sel, t->accent, true);
         rg_ui_draw_text(c, 211, 175, 103, "Open Folder", s_dash.hover_id == HIT_BTN_PRIMARY ? t->accent_fg : t->text_pri, RG_UI_ALIGN_CENTER);
@@ -1224,7 +1449,8 @@ static void draw_detail_panel(rg_ui_canvas_t *c, const rg_ui_theme_t *t)
     else
     {
         console_art_draw(c, 213, 29, 99, 87, it->sys_name, t,
-                         s_dash.sel_meta_ready ? NULL : "Loading...");
+                         s_dash.sel_meta_ready ? NULL : "Loading...",
+                         s_dash.art_anim_tick);
     }
 
     // Wrapped title (2 lines, y=121..138)
@@ -1366,14 +1592,63 @@ static void scan_all_systems_splash(void)
     }
 }
 
+static bool art_box_showing_placeholder(void)
+{
+    if (s_dash.items_count == 0 || s_dash.list_sel < 0 || s_dash.list_sel >= s_dash.items_count)
+        return true;
+    const dash_item_t *it = &s_dash.items[s_dash.list_sel];
+    if (it->kind != ITEM_GAME || !it->file)
+        return true;
+    return (!s_dash.cover_img && !s_dash.save_img);
+}
+
+static void refresh_art_placeholder_anim(void)
+{
+    if (!gui.surface || !gui.surface->data)
+        return;
+    rg_display_sync(true); // Prevent display_task from scanning the footer mid-redraw
+    const rg_ui_theme_t *t = rg_ui_get_theme();
+    rg_ui_canvas_t c = {
+        .pixels = (uint16_t *)gui.surface->data,
+        .width = gui.width,
+        .height = gui.height,
+    };
+
+    const char *sys_name = NULL;
+    const char *badge = NULL;
+    if (s_dash.items_count == 0 || s_dash.list_sel < 0 || s_dash.list_sel >= s_dash.items_count)
+    {
+        retro_app_t *cur_app = (s_dash.sys_index >= 0) ? applications_get(s_dash.sys_index) : NULL;
+        sys_name = cur_app ? cur_app->short_name : NULL;
+    }
+    else
+    {
+        const dash_item_t *it = &s_dash.items[s_dash.list_sel];
+        sys_name = it->sys_name;
+        if (it->kind != ITEM_GAME || !it->file)
+            badge = (it->kind == ITEM_PARENT_DIR) ? "Parent Folder" : "Folder";
+        else if (!s_dash.sel_meta_ready)
+            badge = "Loading...";
+    }
+
+    console_art_draw(&c, 213, 29, 99, 87, sys_name, t, badge, s_dash.art_anim_tick);
+    rg_display_write_rect(213, 29, 99, 87, gui.width * 2,
+                          &c.pixels[29 * gui.width + 213],
+                          0); // gui.surface is RG_PIXEL_565_LE, must byte-swap to RGB565_BE for VGA
+}
+
 static int hit_test(int mx, int my)
 {
-    if (pt_in(mx, my, 70, 0, 24, 19))   return HIT_TAB_ALL;
-    if (pt_in(mx, my, 96, 0, 26, 19))   return HIT_TAB_FAV;
-    if (pt_in(mx, my, 124, 0, 41, 19))  return HIT_TAB_REC;
-    if (pt_in(mx, my, 166, 0, 64, 19))  return HIT_WIFI_BAR;
-    if (pt_in(mx, my, 230, 0, 17, 19))  return HIT_BT_BAR;
-    if (pt_in(mx, my, 306, 0, 14, 19))  return HIT_SETTINGS_BTN;
+    if (pt_in(mx, my, 69, 0, 21, 19))   return HIT_TAB_ALL;
+    if (pt_in(mx, my, 91, 0, 22, 19))   return HIT_TAB_FAV;
+    if (pt_in(mx, my, 114, 0, 39, 19))  return HIT_TAB_REC;
+    if (pt_in(mx, my, 158, 0, 24, 19))  return HIT_WIFI_BAR;
+    if (pt_in(mx, my, 183, 0, 17, 19))  return HIT_BT_BAR;
+    if (pt_in(mx, my, 201, 0, 14, 19))  return HIT_SD_BAR;
+    if (pt_in(mx, my, 216, 0, 21, 19))  return HIT_MEM_BAR;
+    if (pt_in(mx, my, 238, 0, 26, 19))  return HIT_CLOCK_BAR;
+    if (pt_in(mx, my, 265, 0, 41, 19))  return HIT_DATE_BAR;
+    if (pt_in(mx, my, 307, 0, 13, 19))  return HIT_SETTINGS_BTN;
 
     if (s_dash.search_len > 0 && pt_in(mx, my, 193, 25, 10, 11))
         return HIT_SEARCH_CLEAR;
@@ -1500,7 +1775,8 @@ static void sync_after_modal(rg_mouse_t *m, uint8_t *prev_btn)
     *prev_btn = m->buttons;
     s_bt_prev = rg_input_get_bt_gamepad();
     s_bt_r2_prev = (rg_input_get_hotkeys() & RG_HOTKEY_TURBO) != 0;
-    s_bt_repeat_due_us = rg_system_timer() + 350000;
+    s_bt_repeat_due_us = 0; // Require fresh edge after closing any modal to prevent stuck scroll
+    s_dash.last_input_us = rg_system_timer();
     rg_vga_set_cursor(true, m->x, m->y);
 }
 
@@ -1527,6 +1803,7 @@ void dashboard_run(void)
     s_dash.sel_last_slot = -1;
     s_dash.last_click_row = -1;
     s_dash.last_tm_min = -1;
+    s_dash.last_tm_day = -1;
     s_dash.last_net_state = -1;
     s_dash.webui_enabled = rg_settings_get_number(NS_APP, SETTING_WEBUI, 1);
     cache_rom_counts();
@@ -1590,6 +1867,7 @@ void dashboard_run(void)
             time_t tsec = time(NULL);
             struct tm *tm_now = localtime(&tsec);
             int cur_min = tm_now ? (tm_now->tm_hour * 60 + tm_now->tm_min) : -1;
+            int cur_day = tm_now ? (tm_now->tm_year * 400 + tm_now->tm_yday) : -1;
             rg_network_t net = rg_network_get_info();
             bool sd_ok = rg_storage_ready();
 
@@ -1598,10 +1876,12 @@ void dashboard_run(void)
                 webui_start();
         #endif
 
-            if (cur_min != s_dash.last_tm_min || (int)net.state != s_dash.last_net_state ||
+            if (cur_min != s_dash.last_tm_min || cur_day != s_dash.last_tm_day ||
+                (int)net.state != s_dash.last_net_state ||
                 strcmp(net.ip_addr, s_dash.last_ip) != 0 || sd_ok != s_dash.last_sd_ok)
             {
                 s_dash.last_tm_min = cur_min;
+                s_dash.last_tm_day = cur_day;
                 s_dash.last_net_state = (int)net.state;
                 snprintf(s_dash.last_ip, sizeof(s_dash.last_ip), "%s", net.ip_addr);
                 s_dash.last_sd_ok = sd_ok;
@@ -1619,13 +1899,23 @@ void dashboard_run(void)
             s_bt_prev = bt_now;
 
             const uint32_t nav_mask = RG_KEY_UP | RG_KEY_DOWN | RG_KEY_LEFT | RG_KEY_RIGHT | RG_KEY_L | RG_KEY_R;
-            if (bt_edge & nav_mask)
+            if ((bt_now & nav_mask) == 0)
+            {
+                s_bt_repeat_due_us = 0;
+            }
+            else if (bt_edge & nav_mask)
+            {
                 s_bt_repeat_due_us = now + 350000;
-            else if ((bt_now & nav_mask) && now >= s_bt_repeat_due_us)
+                s_dash.last_input_us = now;
+            }
+            else if (s_bt_repeat_due_us > 0 && now >= s_bt_repeat_due_us)
             {
                 bt_act |= (bt_now & nav_mask);
                 s_bt_repeat_due_us = now + 100000;
+                s_dash.last_input_us = now;
             }
+            if ((bt_now & nav_mask) && !s_dash.sel_meta_ready)
+                s_dash.media_due_us = now + 180000;
 
             if (bt_edge & RG_KEY_OPTION) // L2 -> Settings (same as F2)
             {
@@ -1966,6 +2256,12 @@ void dashboard_run(void)
         // Handle PS/2 Mouse Events
         if (rg_input_get_mouse(&mouse, true))
         {
+            uint8_t pressed_btn = (mouse.buttons & ~prev_btn) | mouse.clicked;
+            prev_btn = mouse.buttons;
+
+            if (mouse.dx != 0 || mouse.dy != 0 || mouse.wheel_delta != 0 || pressed_btn != 0)
+                s_dash.last_input_us = now;
+
             if (mouse.dx != 0 || mouse.dy != 0)
                 rg_vga_move_cursor_if_visible(mouse.x, mouse.y);
             int h = hit_test(mouse.x, mouse.y);
@@ -1984,9 +2280,6 @@ void dashboard_run(void)
                 else
                     move_list_cursor(wstep);
             }
-
-            uint8_t pressed_btn = (mouse.buttons & ~prev_btn) | mouse.clicked;
-            prev_btn = mouse.buttons;
 
             if (pressed_btn & RG_MOUSE_BTN_RIGHT)
             {
@@ -2040,6 +2333,16 @@ void dashboard_run(void)
                     open_bt_gamepad_menu();
                     sync_after_modal(&mouse, &prev_btn);
                     mark_dirty(true);
+                }
+                else if (h == HIT_SD_BAR || h == HIT_MEM_BAR)
+                {
+                    open_storage_info_modal();
+                    sync_after_modal(&mouse, &prev_btn);
+                }
+                else if (h == HIT_CLOCK_BAR || h == HIT_DATE_BAR)
+                {
+                    open_datetime_modal();
+                    sync_after_modal(&mouse, &prev_btn);
                 }
                 else if (h == HIT_SETTINGS_BTN)
                 {
@@ -2111,7 +2414,11 @@ void dashboard_run(void)
                 else if (h == HIT_BTN_PLAY_NEW)
                 {
                     if (s_dash.list_sel < s_dash.items_count)
+                    {
+                        load_selected_media();
                         launch_item(&s_dash.items[s_dash.list_sel], false);
+                        sync_after_modal(&mouse, &prev_btn);
+                    }
                 }
                 else if (h == HIT_BTN_FAV)
                 {
@@ -2140,6 +2447,13 @@ void dashboard_run(void)
             s_dash.immediate_redraw = false;
             s_dash.hover_redraw_due_us = now + 33000;
             dashboard_redraw();
+        }
+        else if (!s_dash.redraw_pending && s_dash.sel_meta_ready && art_box_showing_placeholder() &&
+                 (now - s_dash.last_input_us) > 150000 && (now - s_dash.last_art_anim_us) >= 250000)
+        {
+            s_dash.art_anim_tick++;
+            s_dash.last_art_anim_us = now;
+            refresh_art_placeholder_anim();
         }
 
         rg_task_delay(15);

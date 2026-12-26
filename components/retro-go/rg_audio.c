@@ -215,7 +215,12 @@ int rg_audio_get_volume(void)
 void rg_audio_set_volume(int percent)
 {
     RG_ASSERT(audio.driver != NULL, "Audio device not ready!");
-    audio.volume = RG_MIN(RG_MAX(percent, 0), 100);
+#ifdef RG_TARGET_OLIMEX_FABGL
+    const int max_vol = 300;
+#else
+    const int max_vol = 100;
+#endif
+    audio.volume = RG_MIN(RG_MAX(percent, 0), max_vol);
     if (audio.driver->set_volume)
         audio.driver->set_volume(audio.volume);
     rg_settings_set_number(NS_GLOBAL, SETTING_VOLUME, audio.volume);

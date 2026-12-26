@@ -138,8 +138,10 @@ char *rg_display_get_border(void);
 void rg_display_set_custom_zoom(double factor);
 double rg_display_get_custom_zoom(void);
 void rg_display_set_dithering(bool enable);
+void rg_display_set_dithering_session(bool enable);
 bool rg_display_get_dithering(void);
 void rg_display_set_crt_mode(rg_crt_mode_t mode);
+void rg_display_set_crt_mode_session(rg_crt_mode_t mode);
 rg_crt_mode_t rg_display_get_crt_mode(void);
 
 #if RG_SCREEN_DRIVER == 2
@@ -149,6 +151,11 @@ void rg_vga_move_cursor_if_visible(int x, int y);
 bool rg_vga_get_cursor_visible(void);
 void rg_vga_dim_framebuffer(void);
 void rg_vga_set_crt_mode(int mode);
+#ifdef RG_TARGET_OLIMEX_FABGL
+bool rg_display_vga_prepare_direct(int src_width, int src_height);
+void rg_display_vga_blit_strip_565le(int sy, int h, const uint16_t *strip_rgb565_le, int src_stride_px);
+void rg_display_vga_finish_direct_frame(void);
+#endif
 #else
 static inline void rg_vga_move_cursor_if_visible(int x, int y) { (void)x; (void)y; }
 static inline void rg_vga_set_crt_mode(int mode) { (void)mode; }

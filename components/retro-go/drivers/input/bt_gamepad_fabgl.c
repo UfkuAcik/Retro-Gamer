@@ -83,6 +83,7 @@ typedef struct
     bool prev_ard;
     bool prev_arl;
     bool prev_arr;
+    uint8_t axis_latch;
 } bt_slot_t;
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -636,6 +637,29 @@ static void rg_bt_on_controller_data(uni_hid_device_t *d, uni_controller_t *ctl)
         bt_slot_t *slot = &s_slots[idx];
         const bt_cfg_map_t *m = &slot->map;
         uint32_t k = 0;
+
+        // Schmitt-trigger hysteresis on analog sticks (engage 320, release 220) to prevent stuck scroll drift
+        uint8_t al = slot->axis_latch;
+        al = (al & 0x01) ? ((gp->axis_y  < -220) ? al : (al & ~0x01)) : ((gp->axis_y  < -320) ? (al | 0x01) : al);
+        al = (al & 0x02) ? ((gp->axis_y  >  220) ? al : (al & ~0x02)) : ((gp->axis_y  >  320) ? (al | 0x02) : al);
+        al = (al & 0x04) ? ((gp->axis_x  < -220) ? al : (al & ~0x04)) : ((gp->axis_x  < -320) ? (al | 0x04) : al);
+        al = (al & 0x08) ? ((gp->axis_x  >  220) ? al : (al & ~0x08)) : ((gp->axis_x  >  320) ? (al | 0x08) : al);
+        al = (al & 0x10) ? ((gp->axis_ry < -220) ? al : (al & ~0x10)) : ((gp->axis_ry < -320) ? (al | 0x10) : al);
+        al = (al & 0x20) ? ((gp->axis_ry >  220) ? al : (al & ~0x20)) : ((gp->axis_ry >  320) ? (al | 0x20) : al);
+        al = (al & 0x40) ? ((gp->axis_rx < -220) ? al : (al & ~0x40)) : ((gp->axis_rx < -320) ? (al | 0x40) : al);
+        al = (al & 0x80) ? ((gp->axis_rx >  220) ? al : (al & ~0x80)) : ((gp->axis_rx >  320) ? (al | 0x80) : al);
+        slot->axis_latch = al;
+
+        all_inputs &= ~(BP_MASK_AXIS_L_UP | BP_MASK_AXIS_L_DOWN | BP_MASK_AXIS_L_LEFT | BP_MASK_AXIS_L_RIGHT |
+                        BP_MASK_AXIS_R_UP | BP_MASK_AXIS_R_DOWN | BP_MASK_AXIS_R_LEFT | BP_MASK_AXIS_R_RIGHT);
+        if (al & 0x01) all_inputs |= BP_MASK_AXIS_L_UP;
+        if (al & 0x02) all_inputs |= BP_MASK_AXIS_L_DOWN;
+        if (al & 0x04) all_inputs |= BP_MASK_AXIS_L_LEFT;
+        if (al & 0x08) all_inputs |= BP_MASK_AXIS_L_RIGHT;
+        if (al & 0x10) all_inputs |= BP_MASK_AXIS_R_UP;
+        if (al & 0x20) all_inputs |= BP_MASK_AXIS_R_DOWN;
+        if (al & 0x40) all_inputs |= BP_MASK_AXIS_R_LEFT;
+        if (al & 0x80) all_inputs |= BP_MASK_AXIS_R_RIGHT;
 
         if (mask_pressed(all_inputs, m->a)) k |= RG_KEY_A;
         if (mask_pressed(all_inputs, m->b)) k |= RG_KEY_B;

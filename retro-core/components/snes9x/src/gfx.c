@@ -8,6 +8,15 @@
 #include "display.h"
 #include "gfx.h"
 #include "apu.h"
+#if defined(ESP_PLATFORM) && defined(RG_TARGET_OLIMEX_FABGL)
+#include <esp_heap_caps.h>
+#include <stdio.h>
+#define SNES_STRIP_LINES 8
+static uint16_t *snes_strip_fb = NULL;
+static uint8_t  *snes_strip_z  = NULL;
+bool snes_direct_vga = false;
+bool snes_direct_vga_flushed = false;
+#endif
 
 static const uint8_t BitShifts[8][4] =
 {
@@ -182,6 +191,25 @@ bool S9xInitGFX(void)
    GFX.PPLx2 = GFX.Pitch;
    S9xFixColourBrightness();
 
+#if defined(ESP_PLATFORM) && defined(RG_TARGET_OLIMEX_FABGL)
+   if (!snes_strip_fb && !snes_strip_z)
+   {
+      if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= 16 * 1024)
+      {
+         snes_strip_fb = (uint16_t *)heap_caps_malloc(SNES_STRIP_LINES * 256 * sizeof(uint16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+         snes_strip_z  = (uint8_t  *)heap_caps_malloc(SNES_STRIP_LINES * 256, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+         if (!snes_strip_fb || !snes_strip_z)
+         {
+            free(snes_strip_fb); snes_strip_fb = NULL;
+            free(snes_strip_z);  snes_strip_z  = NULL;
+         }
+      }
+      printf("SNES_GFX: DRAM strip buffer %s (free_int=%u)\n",
+             (snes_strip_fb && snes_strip_z) ? "ACTIVE (6 KB)" : "DISABLED",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+   }
+#endif
+
 #ifndef NO_ZERO_LUT
    if (!(GFX.ZERO = (uint16_t*) malloc(sizeof(uint16_t) * 0x10000)))
       return false;
@@ -233,6 +261,10 @@ void S9xDeinitGFX(void)
       free(LocalState);
       LocalState = NULL;
    }
+#if defined(ESP_PLATFORM) && defined(RG_TARGET_OLIMEX_FABGL)
+   free(snes_strip_fb); snes_strip_fb = NULL;
+   free(snes_strip_z);  snes_strip_z  = NULL;
+#endif
 }
 
 void S9xStartScreenRefresh(void)
@@ -656,8 +688,8 @@ static void DrawOBJS(bool OnMain, uint8_t D)
    BG.PaletteShift = 4;
    BG.PaletteMask = 7;
    BG.Depth = TILE_4BIT;
-   BG.Buffer = IPPU.TileCache;
-   BG.Buffered = IPPU.TileCached;
+   BG.Buffer = IPPU.TileCache[BG.Depth];
+   BG.Buffered = IPPU.TileCached[BG.Depth];
    BG.NameSelect = PPU.OBJNameSelect;
    BG.DirectColourMode = false;
    GFX.PixSize = 1;
@@ -1584,8 +1616,8 @@ static void DrawBackground(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
    BG.TileAddress = PPU.BG[bg].NameBase << 1;
    BG.NameSelect = 0;
    BG.Depth = Depths [BGMode][bg];
-   BG.Buffer = IPPU.TileCache;
-   BG.Buffered = IPPU.TileCached;
+   BG.Buffer = IPPU.TileCache[BG.Depth];
+   BG.Buffered = IPPU.TileCached[BG.Depth];
    BG.PaletteShift = PaletteShifts[BGMode][bg];
    BG.PaletteMask = PaletteMasks[BGMode][bg];
    BG.DirectColourMode = (BGMode == 3 || BGMode == 4) && bg == 0 && (GFX.r2130 & 1);
@@ -3034,6 +3066,169 @@ void S9xUpdateScreen(void)
       if (PPU.ForcedBlanking)
          back = black;
 
+   #if defined(ESP_PLATFORM) && defined(RG_TARGET_OLIMEX_FABGL)
+      if (snes_strip_fb && snes_strip_z && !PPU.ForcedBlanking &&
+          !IPPU.DoubleWidthPixels && !IPPU.DoubleHeightPixels &&
+          IPPU.RenderedScreenWidth == 256 && GFX.Pitch2 == 512 && GFX.ZPitch == 256)
+      {
+         uint32_t orig_starty = GFX.StartY;
+         uint32_t orig_endy = GFX.EndY;
+         bool do_dual = Settings.DisableTransparency && ANYTHING_ON_SUB && ((GFX.r212d & ~GFX.r212c) & 0x1f);
+         uint8_t saved_212d = GFX.r212d;
+         for (uint32_t sy = starty; sy <= endy; sy += SNES_STRIP_LINES)
+         {
+            uint32_t ey = sy + SNES_STRIP_LINES - 1;
+            if (ey > endy) ey = endy;
+            uint32_t h = ey - sy + 1;
+
+            for (uint32_t y = sy; y <= ey; y++)
+            {
+               uint32_t row_back = back;
+               if (use_fixed_back)
+               {
+                  uint32_t src_y = (y >= 240) ? 239 : y;
+                  uint16_t fc = LocalState->LineFixedColour[src_y];
+                  uint16_t c0 = IPPU.ScreenColors[0];
+                  uint16_t rb = (c0 == 0) ? fc : COLOR_ADD(c0, fc);
+                  row_back = rb | ((uint32_t)rb << 16);
+               }
+               uint16_t *row_ptr = snes_strip_fb + (y - sy) * 256;
+               uint32_t *p = (uint32_t *)row_ptr;
+               uint32_t *q = p + 128;
+               if (IPPU.Clip[0].Count[5])
+               {
+                  while (p < q) *p++ = black;
+                  for (uint32_t c = 0; c < IPPU.Clip[0].Count[5]; c++)
+                  {
+                     if (IPPU.Clip[0].Right[c][5] > IPPU.Clip[0].Left[c][5])
+                     {
+                        uint16_t *cp = row_ptr + IPPU.Clip[0].Left[c][5];
+                        uint16_t *cq = row_ptr + IPPU.Clip[0].Right[c][5];
+                        while (cp < cq) *cp++ = (uint16_t)row_back;
+                     }
+                  }
+               }
+               else
+               {
+                  while (p < q) *p++ = row_back;
+               }
+            }
+            memset(snes_strip_z, 0, h * 256);
+
+            GFX.StartY = sy;
+            GFX.EndY = ey;
+            uint8_t *fake_screen = (uint8_t *)((uintptr_t)snes_strip_fb - (uintptr_t)(sy * 512));
+            uint8_t *fake_zbuf   = (uint8_t *)((uintptr_t)snes_strip_z  - (uintptr_t)(sy * 256));
+            GFX.DB = fake_zbuf;
+
+            if (do_dual)
+            {
+               RenderScreen(fake_screen, false, true, MAIN_SCREEN_DEPTH);
+               GFX.r212d = (uint8_t)(saved_212d & ~GFX.r212c);
+               RenderScreen(fake_screen, true, true, SUB_SCREEN_DEPTH);
+               GFX.r212d = saved_212d;
+            }
+            else
+            {
+               RenderScreen(fake_screen, false, true, SUB_SCREEN_DEPTH);
+            }
+
+            if (snes_direct_vga)
+            {
+               rg_display_vga_blit_strip_565le((int)sy, (int)h, snes_strip_fb, 256);
+               snes_direct_vga_flushed = true;
+            }
+            else
+            {
+               memcpy(GFX.Screen + sy * 512, snes_strip_fb, h * 512);
+            }
+         }
+         GFX.StartY = orig_starty;
+         GFX.EndY = orig_endy;
+         GFX.DB = GFX.ZBuffer;
+         GFX.S = GFX.Screen;
+      }
+      else
+      {
+         if (IPPU.Clip [0].Count[5])
+         {
+            uint32_t y;
+            for (y = starty; y <= endy; y++)
+            {
+               uint32_t row_back = back;
+               if (use_fixed_back)
+               {
+                  uint32_t src_y = IPPU.DoubleHeightPixels ? (y >> 1) : y;
+                  if (src_y >= 240) src_y = 239;
+                  uint16_t fc = LocalState->LineFixedColour[src_y];
+                  uint16_t c0 = IPPU.ScreenColors[0];
+                  uint16_t rb = (c0 == 0) ? fc : COLOR_ADD(c0, fc);
+                  row_back = rb | ((uint32_t)rb << 16);
+               }
+               uint32_t c;
+               uint32_t* p = (uint32_t*)(GFX.Screen + y * GFX.Pitch2);
+               uint32_t* q = (uint32_t*)((uint16_t*) p + IPPU.RenderedScreenWidth);
+
+               while (p < q)
+                  *p++ = black;
+
+               for (c = 0; c < IPPU.Clip [0].Count [5]; c++)
+               {
+                  if (IPPU.Clip [0].Right [c][5] > IPPU.Clip [0].Left [c][5])
+                  {
+                     uint16_t* p = (uint16_t*)(GFX.Screen + y * GFX.Pitch2);
+                     uint16_t* q = p + IPPU.Clip [0].Right [c][5] * x2;
+                     p += IPPU.Clip [0].Left [c][5] * x2;
+
+                     while (p < q)
+                        *p++ = (uint16_t) row_back;
+                  }
+               }
+            }
+         }
+         else
+         {
+            uint32_t y;
+            for (y = starty; y <= endy; y++)
+            {
+               uint32_t row_back = back;
+               if (use_fixed_back)
+               {
+                  uint32_t src_y = IPPU.DoubleHeightPixels ? (y >> 1) : y;
+                  if (src_y >= 240) src_y = 239;
+                  uint16_t fc = LocalState->LineFixedColour[src_y];
+                  uint16_t c0 = IPPU.ScreenColors[0];
+                  uint16_t rb = (c0 == 0) ? fc : COLOR_ADD(c0, fc);
+                  row_back = rb | ((uint32_t)rb << 16);
+               }
+               uint32_t* p = (uint32_t*)(GFX.Screen + y * GFX.Pitch2);
+               uint32_t* q = (uint32_t*)((uint16_t*) p + IPPU.RenderedScreenWidth);
+               while (p < q)
+                  *p++ = row_back;
+            }
+         }
+
+         if (!PPU.ForcedBlanking)
+         {
+            uint32_t y;
+            for (y = starty; y <= endy; y++)
+               memset(GFX.ZBuffer + y * GFX.ZPitch, 0, IPPU.RenderedScreenWidth);
+            GFX.DB = GFX.ZBuffer;
+            if (Settings.DisableTransparency && ANYTHING_ON_SUB && ((GFX.r212d & ~GFX.r212c) & 0x1f))
+            {
+               RenderScreen(GFX.Screen, false, true, MAIN_SCREEN_DEPTH);
+               uint8_t saved_212d = GFX.r212d;
+               GFX.r212d = (uint8_t)(saved_212d & ~GFX.r212c);
+               RenderScreen(GFX.Screen, true, true, SUB_SCREEN_DEPTH);
+               GFX.r212d = saved_212d;
+            }
+            else
+            {
+               RenderScreen(GFX.Screen, false, true, SUB_SCREEN_DEPTH);
+            }
+         }
+      }
+   #else
       if (IPPU.Clip [0].Count[5])
       {
          uint32_t y;
@@ -3111,6 +3306,7 @@ void S9xUpdateScreen(void)
             RenderScreen(GFX.Screen, false, true, SUB_SCREEN_DEPTH);
          }
       }
+   #endif
    }
 
    if (PPU.BGMode != 5 && PPU.BGMode != 6 && IPPU.DoubleWidthPixels)

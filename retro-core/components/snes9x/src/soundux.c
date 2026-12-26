@@ -267,6 +267,7 @@ void S9xFixSoundAfterSnapshotLoad()
 {
    int32_t i;
 
+   SoundData.echo_ptr = 0;
    SoundData.echo_write_enabled = !(APU.DSP [APU_FLG] & 0x20);
    S9xSetEchoDelay(APU.DSP [APU_EDL] & 0xf);
    S9xSetEchoFeedback((int8_t) APU.DSP [APU_EFB]);
@@ -281,10 +282,12 @@ void S9xFixSoundAfterSnapshotLoad()
    S9xSetFilterCoefficient(7, (int8_t) APU.DSP [APU_C7]);
    for (i = 0; i < 8; i++)
    {
+      SoundData.channels[i].block = SoundData.channels[i].decoded;
       SoundData.channels[i].needs_decode = true;
       S9xSetSoundFrequency(i, SoundData.channels[i].hertz);
       SoundData.channels [i].envxx = SoundData.channels [i].envx << ENVX_SHIFT;
    }
+   S9xSetEchoEnable(APU.DSP [APU_EON]);
 }
 
 void S9xSetFilterCoefficient(int32_t tap, int32_t value)
@@ -755,7 +758,20 @@ stereo_exit:;
 }
 
 #ifdef RG_TARGET_OLIMEX_FABGL
-static INLINE void MixMono(int32_t sample_frames)
+#ifdef ESP_PLATFORM
+#include <esp_heap_caps.h>
+#endif
+
+static int32_t *snes_fast_mix_buf = NULL;
+
+static INLINE int32_t snes_mono_vol(int32_t l, int32_t r)
+{
+   if ((l ^ r) < 0)
+      return (abs(l) >= abs(r)) ? l : r;
+   return (l + r) >> 1;
+}
+
+static INLINE void MixMono(int32_t sample_frames, int32_t *mix_out)
 {
    int32_t pitch_mod = SoundData.pitch_mod & ~APU.DSP[APU_NON];
 
@@ -792,15 +808,14 @@ static INLINE void MixMono(int32_t sample_frames)
          if (Settings.InterpolatedSound && freq0 < FIXED_POINT && !mod)
             ch->interpolate = ((ch->next_sample - ch->sample) * (int32_t) freq0) / (int32_t) FIXED_POINT;
       }
-      mono_vol = (ch->left_vol_level + ch->right_vol_level) >> 1;
+      mono_vol = snes_mono_vol(ch->left_vol_level, ch->right_vol_level);
       V = (ch->sample * mono_vol) >> 7;
+      uint32_t freq = freq0;
 
       for (I = 0; I < (uint32_t) sample_frames; I++)
       {
-         uint32_t freq = freq0;
-
          if (mod)
-            freq = PITCH_MOD(freq, wave [I]);
+            freq = PITCH_MOD(freq0, wave [I]);
 
          ch->env_error += ch->erate;
          if (ch->env_error >= FIXED_POINT)
@@ -942,7 +957,7 @@ static INLINE void MixMono(int32_t sample_frames)
             }
             ch-> left_vol_level = (ch->envx * ch->volume_left) / 128;
             ch->right_vol_level = (ch->envx * ch->volume_right) / 128;
-            mono_vol = (ch->left_vol_level + ch->right_vol_level) >> 1;
+            mono_vol = snes_mono_vol(ch->left_vol_level, ch->right_vol_level);
             V = (ch->sample * mono_vol) >> 7;
          }
 
@@ -1024,7 +1039,7 @@ static INLINE void MixMono(int32_t sample_frames)
          if (pitch_mod & (1 << (J + 1)))
             wave [I] = ch->sample * ch->envx;
 
-         MixBuffer [I] += V;
+         mix_out [I] += V;
       }
 mono_exit:;
    }
@@ -1041,12 +1056,26 @@ void S9xMixSamples(int16_t* buffer, int32_t sample_count)
    if (!echo_on)
    {
       int32_t sample_frames = sample_count >> 1;
-      int32_t master_mono = (SoundData.master_volume[0] + SoundData.master_volume[1]) >> 1;
-      memset(MixBuffer, 0, sample_frames * sizeof(MixBuffer[0]));
-      MixMono(sample_frames);
+      int32_t master_mono = snes_mono_vol(SoundData.master_volume[0], SoundData.master_volume[1]);
+      int32_t *mix_out = MixBuffer;
+      if (sample_frames <= 512)
+      {
+         if (!snes_fast_mix_buf)
+         {
+         #ifdef ESP_PLATFORM
+            if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= 48 * 1024)
+               snes_fast_mix_buf = (int32_t *)heap_caps_malloc(512 * sizeof(int32_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+         #endif
+            if (!snes_fast_mix_buf)
+               snes_fast_mix_buf = MixBuffer;
+         }
+         mix_out = snes_fast_mix_buf;
+      }
+      memset(mix_out, 0, sample_frames * sizeof(mix_out[0]));
+      MixMono(sample_frames, mix_out);
       for (J = 0; J < sample_frames; J++)
       {
-         I = (MixBuffer[J] * master_mono) >> 7;
+         I = (mix_out[J] * master_mono) >> 7;
          CLIP16(I);
          buffer[J << 1] = (int16_t)I;
          buffer[(J << 1) + 1] = (int16_t)I;
@@ -1135,13 +1164,27 @@ void S9xMixSamplesLowPass(int16_t* buffer, int32_t sample_count, int32_t low_pas
    if (!echo_on)
    {
       int32_t sample_frames = sample_count >> 1;
-      int32_t master_mono = (SoundData.master_volume[0] + SoundData.master_volume[1]) >> 1;
+      int32_t master_mono = snes_mono_vol(SoundData.master_volume[0], SoundData.master_volume[1]);
       int32_t *low_pass_sample = &MixOutputPrev[0];
-      memset(MixBuffer, 0, sample_frames * sizeof(MixBuffer[0]));
-      MixMono(sample_frames);
+      int32_t *mix_out = MixBuffer;
+      if (sample_frames <= 512)
+      {
+         if (!snes_fast_mix_buf)
+         {
+         #ifdef ESP_PLATFORM
+            if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= 48 * 1024)
+               snes_fast_mix_buf = (int32_t *)heap_caps_malloc(512 * sizeof(int32_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+         #endif
+            if (!snes_fast_mix_buf)
+               snes_fast_mix_buf = MixBuffer;
+         }
+         mix_out = snes_fast_mix_buf;
+      }
+      memset(mix_out, 0, sample_frames * sizeof(mix_out[0]));
+      MixMono(sample_frames, mix_out);
       for (J = 0; J < sample_frames; J++)
       {
-         I = (MixBuffer[J] * master_mono) >> 7;
+         I = (mix_out[J] * master_mono) >> 7;
          CLIP16(I);
          (*low_pass_sample) = (((*low_pass_sample) * low_pass_factor_a) + (I * low_pass_factor_b)) >> 16;
          buffer[J << 1] = (int16_t)(*low_pass_sample);

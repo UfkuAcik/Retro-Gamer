@@ -169,20 +169,35 @@ static bool driver_deinit(void)
 
 static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
 {
-    float volume = state.muted ? 0.f : (state.volume * 0.01f);
+    int32_t gain_q8 = state.muted ? 0 : (state.volume * 256) / 100;
+    bool boost_active = (!state.muted && state.volume > 100);
     bool use_internal_dac = state.device == 0;
     rg_audio_frame_t buffer[DMA_BUFFER_LEN];
     size_t pos = 0;
 
     for (size_t i = 0; i < count; ++i)
     {
-        int left = frames[i].left * volume;
-        int right = frames[i].right * volume;
+        int32_t left = ((int32_t)frames[i].left * gain_q8) >> 8;
+        int32_t right = ((int32_t)frames[i].right * gain_q8) >> 8;
 
         if (use_internal_dac)
         {
         #if RG_AUDIO_USE_INT_DAC == 1
-            int sample = (left + right) >> 1;
+            int32_t sample = (left + right) >> 1;
+            if (boost_active)
+            {
+                // Smooth soft-knee saturation for >100% buzzer boost (zero wraparound)
+                if (sample > 20000)
+                {
+                    int32_t over = sample - 20000;
+                    sample = 20000 + (over * 12767) / (over + 12767);
+                }
+                else if (sample < -20000)
+                {
+                    int32_t over = -sample - 20000;
+                    sample = -(20000 + (over * 12767) / (over + 12767));
+                }
+            }
             if (sample > 32767) sample = 32767;
             else if (sample < -32768) sample = -32768;
             uint16_t u = (uint16_t)(sample + 0x8000);

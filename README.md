@@ -34,15 +34,15 @@ A high-performance **ESP-IDF** port of [ducalex/retro-go](https://github.com/duc
 
 ## Quick Install (Prebuilt Release)
 
-Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest) ships a single prebuilt 4 MB unified firmware binary (`retro-gamer_v2.0.7_olimex-fabgl.img`) containing the bootloader, partition table, Retro-Gamer VGA launcher, Bluepad32/BTstack Bluetooth gamepad stack, and all 12 retro systems, along with `SHA256SUMS.txt`. **No ESP-IDF installation is required.**
+Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest) ships a single prebuilt 4 MB unified firmware binary (`retro-gamer_v2.0.8_olimex-fabgl.img`) containing the bootloader, partition table, Retro-Gamer VGA launcher, Bluepad32/BTstack Bluetooth gamepad stack, and all 12 retro systems, along with `SHA256SUMS.txt`. **No ESP-IDF installation is required.**
 
 ### Option A — Flash from Your Browser (Easiest)
 
-1. Download `retro-gamer_v2.0.7_olimex-fabgl.img` from the [**Latest Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest).
+1. Download `retro-gamer_v2.0.8_olimex-fabgl.img` from the [**Latest Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/latest).
 2. Connect your **Olimex ESP32-SBC-FabGL** to your computer over **USB-C** (install the WCH CH340X USB-Serial driver if your OS does not assign a serial port automatically).
 3. Open [**Espressif ESP Tool Web**](https://espressif.github.io/esptool-js/) in **Google Chrome** or **Microsoft Edge**.
 4. Select baud rate **`460800`** (use `115200` if your USB cable drops packets), click **Connect**, and select the board's `COMx` / `/dev/ttyUSBx` serial port.
-5. Under **Program**, set Flash Address to **`0x0`**, pick the downloaded `retro-gamer_v2.0.7_olimex-fabgl.img`, and click **Program**.
+5. Under **Program**, set Flash Address to **`0x0`**, pick the downloaded `retro-gamer_v2.0.8_olimex-fabgl.img`, and click **Program**.
 6. Once flashing completes, press **RST** (or power-cycle), insert a **FAT32 MicroSD card** prepared as shown in [MicroSD Card Setup](#microsd-card-setup), and connect VGA monitor, PS/2 keyboard/mouse, and speakers/headphones.
 
 ### Option B — Flash via Command Line (`esptool`)
@@ -52,13 +52,13 @@ Every [**GitHub Release**](https://github.com/UfkuAcik/Retro-Gamer/releases/late
 pip install esptool
 
 # Windows (replace COM5 with your CH340X serial port)
-esptool --chip esp32 --port COM5 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.7_olimex-fabgl.img
+esptool --chip esp32 --port COM5 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.8_olimex-fabgl.img
 
 # Linux / macOS
-esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.7_olimex-fabgl.img
+esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash --flash_size detect 0x0 retro-gamer_v2.0.8_olimex-fabgl.img
 ```
 
-> **Tip:** Optionally verify download integrity against `SHA256SUMS.txt` (`Get-FileHash retro-gamer_v2.0.7_olimex-fabgl.img -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS.txt` on Linux/macOS).
+> **Tip:** Optionally verify download integrity against `SHA256SUMS.txt` (`Get-FileHash retro-gamer_v2.0.8_olimex-fabgl.img -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS.txt` on Linux/macOS).
 
 ---
 
@@ -89,26 +89,26 @@ Toggle live via **`F7` / `A_RD` → `BT & 2P Gamepads`**, **`F2` / `L2` → `Opt
 ## Key Features
 
 - **Modern 3-Pane VGA Launcher (`RETRO-GAMER`):**
-  - **Top Status Bar:** Mode pills (`All`, `Fav`, `Recent`), live Wi-Fi / IP badge, Bluetooth slot pill (`BT` / `BT1` / `BT2`), SD mount indicator, free PSRAM readout, NTP clock, and quick Settings gear (full-height 19 px single-click targets).
+  - **Top Status Bar:** Mode pills (`All`, `Fav`, `Recent`) and contiguous `13 px`-tall color-coded status pills: `Wi-Fi` badge, Bluetooth slot pill (`BT` / `BT1` / `BT2`), `SD` mount indicator, free PSRAM readout (clickable to open the **Storage & Memory** modal), `HH:MM` clock & `DD/MM/YY` date (clickable to open the **Set Date & Time** modal), and quick Settings gear.
   - **System Sidebar:** Pixel console icons with cached `O(1)` ROM counts and smooth scrolling.
-  - **Searchable Game List + Detail Card:** Instant type-to-filter search supporting 4,000+ ROMs smoothly (`12 B` per entry in PSRAM), `romart` box art, save-state thumbnail previews (click art box or press `R3` to swap), and **1:1 native RGB222 pixel-art console showcases** (`console_art.c`) when cover art is absent.
+  - **Searchable Game List + Detail Card:** Instant type-to-filter search supporting 4,000+ ROMs smoothly (`12 B` per entry in PSRAM), `romart` box art, save-state thumbnail previews (click art box or press `R3` to swap), and **1:1 native RGB222 pixel-art console showcases** (`console_art.c`) over a pure-black animated multi-color dot matrix backdrop when cover art is absent.
   - **4 Zero-Dither RGB222 UI Themes:** `Midnight Cyan`, `Obsidian Amber`, `Carbon Emerald`, and `Nordic Indigo`, quantized to exact `RG_RGB222_565` hardware levels so chrome never exhibits Bayer dithering artifacts.
 - **DMA VGA Video Driver (`components/retro-go/drivers/display/vga_fabgl.h`):**
   - Uses **`I2S1` Parallel DMA** (`12.5875 MHz` pixel clock from APLL `25.175 MHz`) for standard VESA `640×480@60Hz` DoubleScan output (`320×240` logical framebuffer, 64 colors).
-  - Supports `Fit`, `Full`, and `Zoom` aspect scaling, fast `RGB565 → RGB222` LUT conversion with optional **2×2 Bayer ordered dithering**, and a **4-mode Hardware CRT TV Effect** (`Off`, `Scanlines`, `CRT Warm`, `CRT Grille`) configurable in both Launcher Settings and the In-Game OSD.
+  - Supports `Fit`, `Full`, and `Zoom` aspect scaling, fast `RGB565 → RGB222` LUT conversion with optional **2×2 Bayer ordered dithering**, and a **4-mode Hardware CRT TV Effect** (`Off`, `Scanlines`, `CRT Warm`, `CRT Grille`) with automatic gamma compensation to keep the image bright, configurable in both Launcher Settings and the In-Game OSD.
 - **PS/2 Keyboard & Wheel Mouse (`components/retro-go/drivers/input/ps2_fabgl.c`):**
-  - Core 1 interrupt-driven dual-port PS/2 driver with IntelliMouse 4-byte wheel negotiation, `<35 µs` EMI glitch filtering for adjacent `GPIO25` DAC1, per-byte ISR timestamp packet resync (`4.5 ms` gap), overflow & spike validation, and **click-edge latching** for reliable single-click UI response.
+  - Core 1 interrupt-driven dual-port PS/2 driver with IntelliMouse 4-byte wheel negotiation, `<35 µs` EMI glitch filtering for adjacent `GPIO25` DAC1, per-byte ISR timestamp packet resync (`4.5 ms` gap), overflow & spike validation, and **click-edge latching** for reliable single-click button activation; paired with Bluetooth analog stick **Schmitt-trigger hysteresis** to prevent sticky list scrolling.
   - Switchable **US** and **Turkish-Q (`TR-Q`)** keyboard layouts for search and text entry (`F2` / `L2` → `Keyboard Layout`).
 - **Glitch-Free Audio (`components/retro-go/drivers/audio/i2s.c`):**
-  - Uses **`I2S0` Internal DAC1 on `GPIO25` only** (`RG_AUDIO_INT_DAC_CHANNEL_ONLY_1`, leaving `GPIO26/DAC2` free for PS/2 Mouse CLK) with a `12×180` sample DMA ring, `.tx_desc_auto_clear = false` (preventing `0x0000` / 0 V rail pops on brief underruns), validated sample-rate switching, idle `GPIO25` LOW clamping in the silent Launcher `Dummy` sink to eliminate headphone buzz, software volume attenuation, and `use_apll = false` to avoid interfering with `I2S1` VGA APLL timing.
+  - Uses **`I2S0` Internal DAC1 on `GPIO25` only** (`RG_AUDIO_INT_DAC_CHANNEL_ONLY_1`, leaving `GPIO26/DAC2` free for PS/2 Mouse CLK) with a `12×180` sample DMA ring, `.tx_desc_auto_clear = false` (preventing `0x0000` / 0 V rail pops on brief underruns), validated sample-rate switching, idle `GPIO25` LOW clamping in the silent Launcher `Dummy` sink to eliminate headphone buzz, software **Volume Boost up to `300%`** with soft-knee saturation for louder onboard buzzer playback when headphones are unplugged, and `use_apll = false` to avoid interfering with `I2S1` VGA APLL timing.
 - **CH32V003-Safe MicroSD Storage (`components/retro-go/rg_storage.c`):**
   - Handles the Olimex board's shared/inverted `GPIO13` CS line (`SN74LVC1G04` `U6` inverter driving the CH32V003 UEXT expander CS) with `RG_STORAGE_SDSPI_HOLD_CS 1`, 80-clock `GPIO13=1` cold-boot init, and `10 MHz` HSPI SPI clock.
 - **In-Game OSD & Visual Slot Picker (`components/retro-go/rg_osd_fabgl.c`):**
-  - Pause gameplay with **`ESC`** or virtual gamepad **`HOME`**: switch between 4 Save State slots with live thumbnail previews, Save/Load, toggle aspect scaling, VGA dithering, **`CRT TV`** effect, volume, turbo speed, **`2P Control`**, palette/emulator options (including **`DOOM Menu`** inside `Palette & Emu`), soft/hard reset, or return to the launcher — fully navigable by keyboard, mouse, or Bluetooth gamepad.
+  - Pause gameplay with **`ESC`** or virtual gamepad **`HOME`**: switch between 4 Save State slots with live thumbnail previews, Save/Load, toggle aspect scaling, VGA dithering, **`CRT TV`** effect, volume (up to **`300%` Boost**), turbo speed, **`2P Control`**, palette/emulator options (including **`DOOM Menu`** inside `Palette & Emu`), soft/hard reset, or return to the launcher — fully navigable by keyboard, mouse, or Bluetooth gamepad.
 - **Lazy Wi-Fi File Manager & NTP Time Sync (`launcher/main/webui.c`):**
   - Built-in HTTP server initializes lazily only when Wi-Fi is enabled/connected (keeping Launcher internal DRAM plentiful alongside Bluetooth), letting you upload and manage ROMs, covers, and saves from any browser on your LAN with automatic SNTP clock sync (`pool.ntp.org`).
 - **PSRAM-Optimized Cores (`extram_bss` & Flash `.rodata`):**
-  - Emulator static RAM buffers (`nofrendo` with **140 NES mappers**, dirty iNES header cleanup, & **3.5 MB ROM support**, `gnuboy`, `smsplus` with Mode 4 224/240-line support, `pce-go`, `gw-emulator`, `snes9x`, `gwenesis`, `prboom`) and YM2612 lookup tables are placed in PSRAM, **`esp_himem` bank switching** enables up to **6.0 MB SNES** (`snes9x`) and **~6.25 MB Mega Drive / Sega SSF2** (`gwenesis`) ROMs, `snes9x` runs with **`-O3`**, `MixMono` audio, DRAM-resident lookup tables, double-buffered video, a `512 KB` PSRAM OSD reserve, chunked SD read retries, and a toggleable **`Color math` (`Fast` / `On`)** mode with per-scanline HDMA sky gradients and sub-screen layer preservation. PrBoom's `mobjinfo` lives in Flash `.rodata`, `Z_Malloc` targets PSRAM with a 16-slot mutex-protected LRU SFX cache, hardened Freedoom WAD patch/read validation, and an optional recommended-settings prompt on launch (`VGA Dithering: On`, `Gamma Boost: 3/9`, `CRT TV: Off`), `nes6502_execute` stays pinned in fast IRAM for locked 60 FPS gameplay, and cores return to the Launcher with graceful alerts instead of panicking on oversized or corrupt ROMs.
+  - Emulator static RAM buffers (`nofrendo` with **140 NES mappers**, dirty iNES header cleanup, & **3.5 MB ROM support**, `gnuboy`, `smsplus` with Mode 4 224/240-line support, `pce-go`, `gw-emulator`, `snes9x`, `gwenesis`, `prboom`) and YM2612 lookup tables are placed in PSRAM, **`esp_himem` bank switching** enables up to **6.0 MB SNES** (`snes9x`) and **~6.25 MB Mega Drive / Sega SSF2** (`gwenesis`) ROMs, `snes9x` runs with **`-O3`**, separate 2/4/8-bit tile caches with `BLANK_TILE` caching, an 8-line internal DRAM strip renderer with a direct `-O3` VGA blitter, mono stereo-phase-cancellation fix for inverted-channel soundtracks, safe cross-build save-state loading (`IAPU_RAM` fix), CRT toggle redraw stability, DRAM-resident lookup tables, a `512 KB` PSRAM OSD reserve, chunked SD read retries, and a toggleable **`Color math` (`Fast` / `On`)** mode with per-scanline HDMA sky gradients and sub-screen layer preservation. PrBoom's `mobjinfo` lives in Flash `.rodata`, `Z_Malloc` targets PSRAM with a 16-slot mutex-protected LRU SFX cache, hardened Freedoom WAD patch/read validation, fixed in-game save stability with In-Game OSD **Save State / Resume** support, unified DOOM menu controls (`Start` / `M` / `Enter` opens DOOM's native menu; `ESC` / `HOME` / `Select+Start` opens the Retro-Gamer In-Game OSD), and an optional **session-only** recommended-settings prompt on launch (`VGA Dithering: On`, `Gamma Boost: 3/9`, `CRT TV: Off`, automatically reverted when leaving DOOM). `nes6502_execute` stays pinned in fast IRAM for locked 60 FPS gameplay, and cores return to the Launcher with graceful alerts instead of panicking on oversized or corrupt ROMs.
 
 ---
 
@@ -180,7 +180,7 @@ Every menu shortcut maps consistently across **PS/2 Keyboard** and the **Virtual
 | `A` / `B` | `Z` or `Space` / `X` or `Left Ctrl` | `A` / `B` |
 | `X` / `Y` (SNES `X`/`Y`, MD `A`, Lynx `Opt1`/`Opt2`, DOOM `Map`/`Use`) | `C` / `V` | `X` / `Y` |
 | `L` / `R` Shoulder (SNES `L`/`R`, Lynx `Opt1`/`Opt2`, DOOM `Strafe L`/`R`) | `Q` / `E` | `L1` / `R1` |
-| `Start` / `Select` (Lynx `Pause`/`Opt1`) | `Enter` / `Right Shift` or `Backspace` | `STR` / `SEL` |
+| `Start` / `Select` (Lynx `Pause`/`Opt1`; DOOM `Start`/`Enter`/`M` → native DOOM menu, `ESC`/`HOME`/`SEL+STR` → In-Game OSD) | `Enter` / `Right Shift` or `Backspace` | `STR` / `SEL` |
 | **Turbo / Fast-Forward (hold)** | `Tab` | `R2` |
 | **Quick Save / Quick Load** | `F5` / `F9` | `L3` / `R3` |
 

@@ -1,3 +1,4 @@
+#include <math.h>
 #include <string.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -54,7 +55,10 @@ static volatile int vga_crt_mode = RG_CRT_OFF;
 static uint8_t vga_lut_r[5][32];
 static uint8_t vga_lut_g[5][64];
 static uint8_t vga_lut_b[5][32];
-// Gamma-boosted / warm CRT LUTs (compensate 50% darkening from black scanlines; 640 B total)
+// Gamma-boosted CRT LUTs (compensate 50% darkening from black scanlines; 1280 B total)
+static uint8_t vga_lut_crt_bright_r[5][32];
+static uint8_t vga_lut_crt_bright_g[5][64];
+static uint8_t vga_lut_crt_bright_b[5][32];
 static uint8_t vga_lut_crt_r[5][32];
 static uint8_t vga_lut_crt_g[5][64];
 static uint8_t vga_lut_crt_b[5][32];
@@ -102,10 +106,17 @@ static void vga_build_luts(void)
             vga_lut_r[p][v] = (uint8_t)(q | VGA_SYNC_NONE);
             vga_lut_b[p][v] = (uint8_t)(q << 4);
 
-            // Warm CRT gamma lift (stronger on red/midtones, subtle on blue)
-            int vr = (v > 0) ? (v + 3 + ((31 - v) * v) / 140) : 0;
+            int vn = (v > 0) ? (int)(powf((float)v / 31.0f, 0.56f) * 31.0f + 0.5f) : 0;
+            if (vn > 31) vn = 31;
+            int qn = (vn * 3 + t5) / 31;
+            if (qn > 3) qn = 3;
+            vga_lut_crt_bright_r[p][v] = (uint8_t)(qn | VGA_SYNC_NONE);
+            vga_lut_crt_bright_b[p][v] = (uint8_t)(qn << 4);
+
+            // Warm CRT gamma lift (stronger brightness compensation + subtle warm tint)
+            int vr = (v > 0) ? (int)(powf((float)v / 31.0f, 0.52f) * 31.0f + 0.5f) : 0;
             if (vr > 31) vr = 31;
-            int vb = (v > 0) ? (v + 1 + ((31 - v) * v) / 220) : 0;
+            int vb = (v > 0) ? (int)(powf((float)v / 31.0f, 0.66f) * 31.0f + 0.5f) : 0;
             if (vb > 31) vb = 31;
             int qr = (vr * 3 + t5) / 31;
             int qb = (vb * 3 + t5) / 31;
@@ -120,7 +131,13 @@ static void vga_build_luts(void)
             if (q > 3) q = 3;
             vga_lut_g[p][v] = (uint8_t)(q << 2);
 
-            int vg = (v > 0) ? (v + 4 + ((63 - v) * v) / 280) : 0;
+            int vgn = (v > 0) ? (int)(powf((float)v / 63.0f, 0.56f) * 63.0f + 0.5f) : 0;
+            if (vgn > 63) vgn = 63;
+            int qgn = (vgn * 3 + t6) / 63;
+            if (qgn > 3) qgn = 3;
+            vga_lut_crt_bright_g[p][v] = (uint8_t)(qgn << 2);
+
+            int vg = (v > 0) ? (int)(powf((float)v / 63.0f, 0.58f) * 63.0f + 0.5f) : 0;
             if (vg > 63) vg = 63;
             int qg = (vg * 3 + t6) / 63;
             if (qg > 3) qg = 3;
@@ -522,24 +539,20 @@ static inline void lcd_send_buffer(uint16_t *buffer, size_t length)
             int end = (px0 + span > RG_SCREEN_WIDTH) ? (RG_SCREEN_WIDTH - px0) : span;
             uint8_t *dst_row = vga_rows[py];
             int crt = vga_crt_mode;
-            bool warm_lut = (crt == RG_CRT_WARM || crt == RG_CRT_GRILLE);
             bool grille = (crt == RG_CRT_GRILLE);
+            const uint8_t (*lut_r)[32] = (crt == RG_CRT_OFF) ? vga_lut_r :
+                                         (crt == RG_CRT_SCANLINES) ? vga_lut_crt_bright_r : vga_lut_crt_r;
+            const uint8_t (*lut_g)[64] = (crt == RG_CRT_OFF) ? vga_lut_g :
+                                         (crt == RG_CRT_SCANLINES) ? vga_lut_crt_bright_g : vga_lut_crt_g;
+            const uint8_t (*lut_b)[32] = (crt == RG_CRT_OFF) ? vga_lut_b :
+                                         (crt == RG_CRT_SCANLINES) ? vga_lut_crt_bright_b : vga_lut_crt_b;
 
             if (vga_dither)
             {
                 int row_phase = (py & 1) << 1;
-                const uint8_t *rl[2] = {
-                    warm_lut ? vga_lut_crt_r[row_phase] : vga_lut_r[row_phase],
-                    warm_lut ? vga_lut_crt_r[row_phase | 1] : vga_lut_r[row_phase | 1]
-                };
-                const uint8_t *gl[2] = {
-                    warm_lut ? vga_lut_crt_g[row_phase] : vga_lut_g[row_phase],
-                    warm_lut ? vga_lut_crt_g[row_phase | 1] : vga_lut_g[row_phase | 1]
-                };
-                const uint8_t *bl[2] = {
-                    warm_lut ? vga_lut_crt_b[row_phase] : vga_lut_b[row_phase],
-                    warm_lut ? vga_lut_crt_b[row_phase | 1] : vga_lut_b[row_phase | 1]
-                };
+                const uint8_t *rl[2] = { lut_r[row_phase], lut_r[row_phase | 1] };
+                const uint8_t *gl[2] = { lut_g[row_phase], lut_g[row_phase | 1] };
+                const uint8_t *bl[2] = { lut_b[row_phase], lut_b[row_phase | 1] };
 
                 if (grille)
                 {
@@ -586,9 +599,9 @@ static inline void lcd_send_buffer(uint16_t *buffer, size_t length)
             }
             else
             {
-                const uint8_t *rl = warm_lut ? vga_lut_crt_r[4] : vga_lut_r[4];
-                const uint8_t *gl = warm_lut ? vga_lut_crt_g[4] : vga_lut_g[4];
-                const uint8_t *bl = warm_lut ? vga_lut_crt_b[4] : vga_lut_b[4];
+                const uint8_t *rl = lut_r[4];
+                const uint8_t *gl = lut_g[4];
+                const uint8_t *bl = lut_b[4];
 
                 if (grille)
                 {

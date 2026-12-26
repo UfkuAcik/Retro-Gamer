@@ -455,10 +455,17 @@ static void draw_game_osd(rg_ui_canvas_t *c, const rg_ui_theme_t *t, const rg_ap
             case OSD_ROW_VOLUME:
             {
                 int vol = rg_audio_get_volume();
-                int bar_w = (vol * 32) / 100;
-                rg_ui_draw_frame(c, 106, ry + 3, 34, 6, t->border, t->bg_input, true);
-                if (bar_w > 0)
-                    rg_ui_fill_rect(c, 107, ry + 4, bar_w, 4, t->accent);
+                int base_w = (RG_MIN(vol, 100) * 32) / 100;
+                rg_ui_draw_frame(c, 106, ry + 3, 34, 6, (vol > 100) ? t->warn : t->border, t->bg_input, true);
+                if (base_w > 0)
+                    rg_ui_fill_rect(c, 107, ry + 4, base_w, 4, t->accent);
+                if (vol > 100)
+                {
+                    int boost_w = ((RG_MIN(vol, 300) - 100) * 32) / 200;
+                    if (boost_w > 0)
+                        rg_ui_fill_rect(c, 107, ry + 4, boost_w, 4, t->warn);
+                    vfg = t->warn;
+                }
                 snprintf(val, sizeof(val), "%d%%", vol);
                 rg_ui_draw_text_micro(c, 141, ry + 4, 21, val, vfg, RG_UI_ALIGN_RIGHT);
                 val[0] = '\0';
@@ -583,10 +590,28 @@ static bool adjust_row(int row, int dir, int *active_slot, bool *hard_reset, boo
         }
         case OSD_ROW_VOLUME:
         {
-            int v = rg_audio_get_volume() + dir * 5;
-            v -= (v % 5);
+            int v = rg_audio_get_volume();
+            if (dir > 0)
+            {
+                if (v < 100)
+                    v = ((v / 5) + 1) * 5;
+                else
+                    v = ((v / 25) + 1) * 25;
+            }
+            else if (dir < 0)
+            {
+                if (v > 100)
+                {
+                    v = ((v - 1) / 25) * 25;
+                    if (v < 100) v = 100;
+                }
+                else
+                {
+                    v = ((v - 1) / 5) * 5;
+                }
+            }
             if (v < 0) v = 0;
-            if (v > 100) v = 100;
+            if (v > 300) v = 300;
             rg_audio_set_volume(v);
             return true;
         }

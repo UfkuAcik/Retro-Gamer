@@ -79,6 +79,10 @@ static inline void I_EndRead(void) {}
 boolean M_WriteFile(char const *name, void *source, int length)
 {
   FILE *fp;
+  size_t written;
+
+  if (!name || !source || length <= 0)
+    return 0;
 
   errno = 0;
 
@@ -86,14 +90,18 @@ boolean M_WriteFile(char const *name, void *source, int length)
     return 0;                          // Could not open file for writing
 
   I_BeginRead();                       // Disk icon on
-  length = fwrite(source, length, 1, fp);   // Write data
-  fclose(fp);
+  written = fwrite(source, 1, (size_t)length, fp);   // Write data
+  if (fclose(fp) != 0)
+    written = 0;
   I_EndRead();                         // Disk icon off
 
-  if (!length)                         // Remove partially written file
+  if (written != (size_t)length)       // Remove partially written file
+  {
     remove(name);
+    return 0;
+  }
 
-  return length;
+  return 1;
 }
 
 /*

@@ -86,6 +86,12 @@
 #include "r_demo.h"
 #include "r_fps.h"
 
+#ifdef ESP_PLATFORM
+extern void doom_pause_sound(bool pause);
+#else
+static inline void doom_pause_sound(bool pause) { (void)pause; }
+#endif
+
 #define SAVEGAMESIZE  0x20000
 #define SAVESTRINGSIZE  24
 
@@ -1390,11 +1396,12 @@ static uint_64_t G_UpdateSignature(uint_64_t s, const char *name)
   if (lump != -1 && (i = lump+10) < numlumps)
     do
       {
-  int size = W_LumpLength(i);
-  const byte *p = W_CacheLumpNum(i);
-  while (size--)
-    s <<= 1, s += *p++;
-  W_UnlockLumpNum(i);
+        uint_64_t size = (uint_64_t)W_LumpLength(i);
+        // Metadata-only FNV-1a mix (0 SD reads, 0 PSRAM allocations): avoids 18s freeze & OOM on ESP32
+        s ^= (uint_64_t)i;
+        s *= 1099511628211ULL;
+        s ^= size;
+        s *= 1099511628211ULL;
       }
     while (--i > lump);
   return s;
@@ -1402,22 +1409,22 @@ static uint_64_t G_UpdateSignature(uint_64_t s, const char *name)
 
 static uint_64_t G_Signature(void)
 {
-  static uint_64_t s = 0;
-  static boolean computed = false;
+  uint_64_t s = 14695981039346656037ULL;
   char name[9];
   int episode, map;
 
-  if (!computed) {
-   computed = true;
-   if (gamemode == commercial)
+  s ^= (uint_64_t)numlumps;
+  s *= 1099511628211ULL;
+  s ^= (uint_64_t)gamemode;
+  s *= 1099511628211ULL;
+  if (gamemode == commercial)
     for (map = haswolflevels ? 32 : 30; map; map--)
       sprintf(name, "map%02d", map), s = G_UpdateSignature(s, name);
-   else
+  else
     for (episode = gamemode==retail ? 4 :
      gamemode==shareware ? 1 : 3; episode; episode--)
       for (map = 9; map; map--)
-  sprintf(name, "E%dM%d", episode, map), s = G_UpdateSignature(s, name);
-  }
+        sprintf(name, "E%dM%d", episode, map), s = G_UpdateSignature(s, name);
   return s;
 }
 
@@ -1506,15 +1513,23 @@ void G_DoLoadGame(void)
   lprintf(LO_INFO, "G_DoLoadGame... \n");
   int  length, i;
   // CPhipps - do savegame filename stuff here
-  char name[PATH_MAX+1];     // killough 3/22/98
+  char name[256];     // killough 3/22/98
   int savegame_compatibility = -1;
 
   G_SaveGameName(name,sizeof(name),savegameslot, demoplayback);
   gameaction = ga_nothing;
 
+  doom_pause_sound(true);
+  Z_FreeTags(PU_CACHE, PU_CACHE);
+
   length = M_ReadFile(name, &savebuffer);
   if (length<=0)
-    I_Error("Couldn't read file %s: %s", name, "(Unknown Error)");
+  {
+    lprintf(LO_ERROR, "Couldn't read save file %s\n", name);
+    doom_printf("Failed to load save!");
+    doom_pause_sound(false);
+    return;
+  }
   save_p = savebuffer + SAVESTRINGSIZE;
 
   // CPhipps - read the description field, compare with supported ones
@@ -1533,6 +1548,7 @@ void G_DoLoadGame(void)
       savegame_compatibility = MAX_COMPATIBILITY_LEVEL-1;
     } else {
       G_LoadGameErr("Unrecognised savegame version!\nAre you sure? (y/n) ");
+      doom_pause_sound(false);
       return;
     }
   }
@@ -1548,6 +1564,7 @@ void G_DoLoadGame(void)
       lprintf(LO_WARN, "G_DoLoadGame: Incompatible savegame (checksum mismatch)\n");
       if (!forced_loadgame) {
         G_LoadGameErr("Incompatible Savegame, checksum mismatch!\n\nAre you sure (y/n)? ");
+        doom_pause_sound(false);
         return;
       }
     }
@@ -1555,7 +1572,7 @@ void G_DoLoadGame(void)
    }
 
   // save_p += strlen(save_p)+1;
-  while (*save_p++);
+  while (save_p < savebuffer + length && *save_p++) {}
 
   compatibility_level = (savegame_compatibility >= prboom_4_compatibility) ? *save_p : savegame_compatibility;
   if (savegame_compatibility < prboom_6_compatibility)
@@ -1606,11 +1623,19 @@ void G_DoLoadGame(void)
   P_MapEnd();
   R_SmoothPlaying_Reset(NULL); // e6y
 
-  if (*save_p != 0xe6)
-    I_Error ("G_DoLoadGame: Bad savegame");
+  if (save_p >= savebuffer + length || *save_p != 0xe6)
+  {
+    lprintf(LO_ERROR, "G_DoLoadGame: Bad savegame marker\n");
+    Z_Free(savebuffer);
+    savebuffer = save_p = NULL;
+    doom_printf("Bad savegame file!");
+    doom_pause_sound(false);
+    return;
+  }
 
   // done
   Z_Free (savebuffer);
+  savebuffer = save_p = NULL;
 
   if (setsizeneeded)
     R_ExecuteSetViewSize ();
@@ -1628,6 +1653,134 @@ void G_DoLoadGame(void)
     } else /* Command line + record means it's a recordfrom */
       if (demorecording)
         G_BeginRecording();
+
+  doom_pause_sound(false);
+}
+
+boolean G_LoadStateFromPath(const char *path)
+{
+  if (!path || !path[0])
+    return false;
+
+  int length, i;
+  int savegame_compatibility = -1;
+
+  lprintf(LO_INFO, "G_LoadStateFromPath: %s\n", path);
+  doom_pause_sound(true);
+  Z_FreeTags(PU_CACHE, PU_CACHE);
+
+  length = M_ReadFile(path, &savebuffer);
+  if (length <= (SAVESTRINGSIZE + VERSIONSIZE + (int)sizeof(uint_64_t) + 16))
+  {
+    if (length > 0 && savebuffer)
+    {
+      Z_Free(savebuffer);
+      savebuffer = save_p = NULL;
+    }
+    lprintf(LO_ERROR, "G_LoadStateFromPath: Failed to read %s (len=%d)\n", path, length);
+    doom_pause_sound(false);
+    return false;
+  }
+
+  save_p = savebuffer + SAVESTRINGSIZE;
+
+  for (i = 0; (size_t)i < num_version_headers; i++) {
+    char vcheck[VERSIONSIZE];
+    sprintf(vcheck, version_headers[i].ver_printf, version_headers[i].version);
+    if (!strncmp((char*)save_p, vcheck, VERSIONSIZE)) {
+      savegame_compatibility = version_headers[i].comp_level;
+      break;
+    }
+  }
+  if (savegame_compatibility == -1)
+    savegame_compatibility = MAX_COMPATIBILITY_LEVEL - 1;
+
+  save_p += VERSIONSIZE;
+
+  {
+    uint_64_t checksum = G_Signature();
+    if (memcmp(&checksum, save_p, sizeof checksum))
+      lprintf(LO_WARN, "G_LoadStateFromPath: Signature mismatch, forcing load\n");
+    save_p += sizeof checksum;
+  }
+
+  while (save_p < savebuffer + length && *save_p++) {}
+  if (save_p + MIN_MAXPLAYERS + GAME_OPTION_SIZE + 8 >= savebuffer + length)
+  {
+    Z_Free(savebuffer);
+    savebuffer = save_p = NULL;
+    doom_pause_sound(false);
+    return false;
+  }
+
+  compatibility_level = (savegame_compatibility >= prboom_4_compatibility) ? *save_p : savegame_compatibility;
+  if (savegame_compatibility < prboom_6_compatibility)
+    compatibility_level = map_old_comp_levels[compatibility_level];
+  save_p++;
+
+  gameskill = *save_p++;
+  gameepisode = *save_p++;
+  gamemap = *save_p++;
+
+  for (i = 0; i < MAXPLAYERS; i++)
+    playeringame[i] = *save_p++;
+  save_p += MIN_MAXPLAYERS - MAXPLAYERS;
+
+  idmusnum = *save_p++;
+  if (idmusnum == 255) idmusnum = -1;
+
+  save_p = (byte*)G_ReadOptions(save_p);
+
+  G_InitNew(gameskill, gameepisode, gamemap);
+
+  memcpy(&leveltime, save_p, sizeof leveltime);
+  save_p += sizeof leveltime;
+
+  if (compatibility_level >= prboom_2_compatibility) {
+    memcpy(&totalleveltimes, save_p, sizeof totalleveltimes);
+    save_p += sizeof totalleveltimes;
+  }
+  else totalleveltimes = 0;
+
+  basetic = gametic - *save_p++;
+
+  P_MapStart();
+  P_UnArchivePlayers();
+  P_UnArchiveWorld();
+  P_UnArchiveThinkers();
+  P_UnArchiveSpecials();
+  P_UnArchiveRNG();
+  P_UnArchiveMap();
+  P_MapEnd();
+  R_SmoothPlaying_Reset(NULL);
+
+  if (save_p >= savebuffer + length || *save_p != 0xe6)
+  {
+    lprintf(LO_ERROR, "G_LoadStateFromPath: Bad save marker\n");
+    Z_Free(savebuffer);
+    savebuffer = save_p = NULL;
+    doom_pause_sound(false);
+    return false;
+  }
+
+  Z_Free(savebuffer);
+  savebuffer = save_p = NULL;
+
+  if (setsizeneeded)
+    R_ExecuteSetViewSize();
+  R_FillBackScreen();
+
+  gameaction = ga_nothing;
+  menuactive = 0;
+  demoplayback = false;
+  singledemo = false;
+  usergame = true;
+  gamestate = GS_LEVEL;
+  command_loadgame = false;
+  forced_loadgame = false;
+
+  doom_pause_sound(false);
+  return true;
 }
 
 //
@@ -1657,6 +1810,9 @@ void G_SaveGame(int slot, char *description)
 // Check for overrun and realloc if necessary -- Lee Killough 1/22/98
 void (CheckSaveGame)(size_t size, const char* file, int line)
 {
+  if (!savebuffer)
+    return;
+
   size_t pos = save_p - savebuffer;
 
 #ifdef RANGECHECK
@@ -1674,8 +1830,20 @@ void (CheckSaveGame)(size_t size, const char* file, int line)
 
   size += 1024;  // breathing room
   if (pos+size > savegamesize)
-    save_p = (savebuffer = realloc(savebuffer,
-           savegamesize += (size+1023) & ~1023)) + pos;
+  {
+    size_t new_size = savegamesize + ((size + 1023) & ~1023);
+    byte *nb = realloc(savebuffer, new_size);
+    if (!nb)
+    {
+      lprintf(LO_ERROR, "CheckSaveGame: realloc(%u) failed!\n", (unsigned)new_size);
+      free(savebuffer);
+      savebuffer = save_p = NULL;
+      return;
+    }
+    savebuffer = nb;
+    savegamesize = new_size;
+    save_p = savebuffer + pos;
+  }
 }
 
 /* killough 3/22/98: form savegame name in one location
@@ -1688,25 +1856,36 @@ void G_SaveGameName(char *name, size_t size, int slot, boolean demoplayback)
   snprintf(name, size, "%s/sav%d-%d.dsg", basesavegame, gamemission, slot);
 }
 
-static void G_DoSaveGame (boolean menu)
+boolean G_SaveStateToPath(const char *path, const char *desc)
 {
-  lprintf(LO_INFO, "G_DoSaveGame... \n");
+  if (!path || !path[0] || gamestate != GS_LEVEL)
+    return false;
 
-  char name[PATH_MAX+1];
+  lprintf(LO_INFO, "G_SaveStateToPath: %s\n", path);
+
   char name2[VERSIONSIZE];
-  char *description;
+  char description[SAVESTRINGSIZE];
   int  length, i;
+  boolean ok = false;
 
-  gameaction = ga_nothing; // cph - cancel savegame at top of this function,
-    // in case later problems cause a premature exit
+  memset(description, 0, sizeof(description));
+  if (desc && desc[0])
+    strncpy(description, desc, SAVESTRINGSIZE - 1);
 
-  G_SaveGameName(name,sizeof(name),savegameslot, demoplayback && !menu);
+  doom_pause_sound(true);
+  Z_FreeTags(PU_CACHE, PU_CACHE);
 
-  description = savedescription;
-
+  savegamesize = SAVEGAMESIZE;
   save_p = savebuffer = malloc(savegamesize);
+  if (!savebuffer)
+  {
+    lprintf(LO_ERROR, "G_SaveStateToPath: malloc(%u) failed!\n", (unsigned)savegamesize);
+    doom_pause_sound(false);
+    return false;
+  }
 
   CheckSaveGame(SAVESTRINGSIZE+VERSIONSIZE+sizeof(uint_64_t));
+  if (!savebuffer) goto save_oom;
   memcpy (save_p, description, SAVESTRINGSIZE);
   save_p += SAVESTRINGSIZE;
   memset (name2,0,sizeof(name2));
@@ -1731,12 +1910,13 @@ static void G_DoSaveGame (boolean menu)
   // killough 3/16/98: store pwad filenames in savegame
   {
     // CPhipps - changed for new wadfiles handling
-    size_t i;
-    for (i = 0; i<numwadfiles; i++)
+    size_t wi;
+    for (wi = 0; wi<numwadfiles; wi++)
       {
-        const char *const w = wadfiles[i].name;
+        const char *const w = wadfiles[wi].name;
         size_t l = strlen(w);
         CheckSaveGame(l+2);
+        if (!savebuffer) goto save_oom;
         memcpy(save_p, w, l);
         save_p += l;
         *save_p++ = '\n';
@@ -1745,6 +1925,7 @@ static void G_DoSaveGame (boolean menu)
   }
 
   CheckSaveGame(GAME_OPTION_SIZE+MIN_MAXPLAYERS+14);
+  if (!savebuffer) goto save_oom;
 
   *save_p++ = compatibility_level;
 
@@ -1780,40 +1961,59 @@ static void G_DoSaveGame (boolean menu)
   // killough 3/22/98: add Z_CheckHeap after each call to ensure consistency
   Z_CheckHeap();
   P_ArchivePlayers();
+  if (!savebuffer) goto save_oom;
   Z_CheckHeap();
 
-  // phares 9/13/98: Move mobj_t->index out of P_ArchiveThinkers so the
-  // indices can be used by P_ArchiveWorld when the sectors are saved.
-  // This is so we can save the index of the mobj_t of the thinker that
-  // caused a sound, referenced by sector_t->soundtarget.
   P_ThinkerToIndex();
 
   P_ArchiveWorld();
+  if (!savebuffer) { P_IndexToThinker(); goto save_oom; }
   Z_CheckHeap();
   P_ArchiveThinkers();
-
-  // phares 9/13/98: Move index->mobj_t out of P_ArchiveThinkers, simply
-  // for symmetry with the P_ThinkerToIndex call above.
+  if (!savebuffer) { P_IndexToThinker(); goto save_oom; }
 
   P_IndexToThinker();
 
   Z_CheckHeap();
   P_ArchiveSpecials();
+  if (!savebuffer) goto save_oom;
   P_ArchiveRNG();    // killough 1/18/98: save RNG information
   Z_CheckHeap();
   P_ArchiveMap();    // killough 1/22/98: save automap information
+  if (!savebuffer) goto save_oom;
 
+  CheckSaveGame(16);
+  if (!savebuffer) goto save_oom;
   *save_p++ = 0xe6;   // consistancy marker
 
-  length = save_p - savebuffer;
+  length = (int)(save_p - savebuffer);
 
   Z_CheckHeap();
-  doom_printf( "%s", M_WriteFile(name, savebuffer, length)
-         ? s_GGSAVED /* Ty - externalised */
-         : "Game save failed!"); // CPhipps - not externalised
+  ok = M_WriteFile(path, savebuffer, length);
 
   free(savebuffer);  // killough
   savebuffer = save_p = NULL;
+  doom_pause_sound(false);
+  return ok;
+
+save_oom:
+  if (savebuffer)
+    free(savebuffer);
+  savebuffer = save_p = NULL;
+  doom_pause_sound(false);
+  return false;
+}
+
+static void G_DoSaveGame (boolean menu)
+{
+  (void)menu;
+  char name[256];
+
+  gameaction = ga_nothing; // cph - cancel savegame at top of this function
+  G_SaveGameName(name, sizeof(name), savegameslot, demoplayback && !menu);
+
+  boolean ok = G_SaveStateToPath(name, savedescription);
+  doom_printf("%s", ok ? s_GGSAVED : "Game save failed!");
 
   savedescription[0] = 0;
 }

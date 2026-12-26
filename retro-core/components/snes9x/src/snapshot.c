@@ -21,6 +21,11 @@ bool S9xSaveState(const char *filename)
    if (!(fp = fopen(filename, "wb")))
       return false;
 
+   S9xPackStatus();
+   S9xAPUPackStatus();
+   if (CPU.PCBase && CPU.PC >= CPU.PCBase)
+      ICPU.Registers.PC = (uint16_t)(CPU.PC - CPU.PCBase);
+
    chunks += fwrite(&header, sizeof(header), 1, fp);
    chunks += fwrite(&CPU, sizeof(CPU), 1, fp);
    chunks += fwrite(&ICPU, sizeof(ICPU), 1, fp);
@@ -72,29 +77,47 @@ bool S9xLoadState(const char *filename)
    chunks += fread(Memory.FillRAM, FILLRAM_SIZE, 1, fp);
    chunks += fread(&APU, sizeof(APU), 1, fp);
    chunks += fread(&IAPU, sizeof(IAPU), 1, fp);
-   chunks += fread(IAPU.RAM, 0x10000, 1, fp);
+   chunks += fread(IAPU_RAM, 0x10000, 1, fp);
    chunks += fread(&SoundData, sizeof(SoundData), 1, fp);
 
    printf("Loaded chunks = %d\n", chunks);
+   if (chunks != 12)
+   {
+      S9xReset();
+      goto fail;
+   }
 
-   // Fixing up registers and pointers:
-
-   IAPU.PC = IAPU.PC - IAPU.RAM + IAPU_RAM;
-   IAPU.DirectPage = IAPU.DirectPage - IAPU.RAM + IAPU_RAM;
-   IAPU.WaitAddress1 = IAPU.WaitAddress1 - IAPU.RAM + IAPU_RAM;
-   IAPU.WaitAddress2 = IAPU.WaitAddress2 - IAPU.RAM + IAPU_RAM;
+   // Fixing up registers and pointers safely (never turn NULL into a garbage pointer across builds):
+   uint8_t *old_ram = IAPU.RAM;
+   uintptr_t pc_off = (old_ram && IAPU.PC >= old_ram && IAPU.PC < old_ram + 0x10000)
+                          ? (uintptr_t)(IAPU.PC - old_ram)
+                          : (uintptr_t)IAPU.Registers.PC;
+   uintptr_t dp_off = (old_ram && IAPU.DirectPage >= old_ram && IAPU.DirectPage < old_ram + 0x10000)
+                          ? (uintptr_t)(IAPU.DirectPage - old_ram)
+                          : ((IAPU.Registers.P & DirectPageFlag) ? 0x100u : 0u);
+   IAPU.PC = IAPU_RAM + (pc_off & 0xFFFF);
+   IAPU.DirectPage = IAPU_RAM + (dp_off & 0xFF00);
+   IAPU.WaitAddress1 = (old_ram && IAPU.WaitAddress1 && IAPU.WaitAddress1 >= old_ram && IAPU.WaitAddress1 < old_ram + 0x10000)
+                           ? (IAPU_RAM + (IAPU.WaitAddress1 - old_ram)) : NULL;
+   IAPU.WaitAddress2 = (old_ram && IAPU.WaitAddress2 && IAPU.WaitAddress2 >= old_ram && IAPU.WaitAddress2 < old_ram + 0x10000)
+                           ? (IAPU_RAM + (IAPU.WaitAddress2 - old_ram)) : NULL;
    IAPU.RAM = IAPU_RAM;
 
    FixROMSpeed();
    IPPU.ColorsChanged = true;
    IPPU.OBJChanged = true;
+   if (IPPU.TileCached[TILE_2BIT])
+      memset(IPPU.TileCached[TILE_2BIT], 0, MAX_2BIT_TILES + MAX_4BIT_TILES + MAX_8BIT_TILES);
    CPU.InDMA = false;
+   CPU.WaitAddress = NULL;
+   CPU.PCAtOpcodeStart = NULL;
    S9xFixColourBrightness();
    S9xAPUUnpackStatus();
    S9xFixSoundAfterSnapshotLoad();
    ICPU.ShiftedPB = ICPU.Registers.PB << 16;
    ICPU.ShiftedDB = ICPU.Registers.DB << 16;
    S9xSetPCBase(ICPU.ShiftedPB + ICPU.Registers.PC);
+   CPU.PCAtOpcodeStart = CPU.PC;
    S9xUnpackStatus();
    S9xFixCycles();
    S9xReschedule();

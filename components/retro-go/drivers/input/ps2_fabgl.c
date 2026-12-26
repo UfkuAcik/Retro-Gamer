@@ -16,7 +16,7 @@
 #define PS2_EVT_QUEUE_SIZE    32
 #define PS2_BIT_TIMEOUT_US    1500
 #define PS2_MIN_CLK_PERIOD_US 35
-#define PS2_MOUSE_GAP_US      4500
+#define PS2_MOUSE_GAP_US      6000
 
 typedef struct {
     uint8_t byte;
@@ -630,13 +630,6 @@ uint32_t ps2_fabgl_poll(void)
         taskEXIT_CRITICAL(&s_lock);
     }
 
-    int64_t now_us = esp_timer_get_time();
-    if (s_m_have_ts && (uint32_t)((uint32_t)now_us - s_m_last_byte_us) > PS2_MOUSE_GAP_US)
-    {
-        s_m_idx = 0;
-        s_m_need_gap = false;
-    }
-
     uint8_t pkt_len = s_mouse_has_wheel ? 4 : 3;
     ps2_rx_item_t item;
     while (ps2_pop_item(&s_mouse, &item))
@@ -733,6 +726,13 @@ uint32_t ps2_fabgl_poll(void)
             if (s_mouse_state.y >= RG_SCREEN_HEIGHT) s_mouse_state.y = RG_SCREEN_HEIGHT - 1;
             taskEXIT_CRITICAL(&s_lock);
         }
+    }
+
+    int64_t now_us = esp_timer_get_time();
+    if (s_m_have_ts && (uint32_t)((uint32_t)now_us - s_m_last_byte_us) > PS2_MOUSE_GAP_US)
+    {
+        s_m_idx = 0;
+        s_m_need_gap = false;
     }
 
     uint32_t m_errs = s_mouse.rx_errors;

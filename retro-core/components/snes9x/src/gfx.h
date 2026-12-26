@@ -15,6 +15,11 @@ void S9xSetupOBJ(void);
 void S9xUpdateScreen(void);
 void RenderLine(uint8_t line);
 
+#ifdef RG_TARGET_OLIMEX_FABGL
+extern bool snes_direct_vga;
+extern bool snes_direct_vga_flushed;
+#endif
+
 bool S9xInitGFX(void);
 void S9xDeinitGFX(void);
 

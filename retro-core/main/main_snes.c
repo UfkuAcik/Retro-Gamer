@@ -1,7 +1,13 @@
 #include "shared.h"
 
 #include <snes9x.h>
+#ifdef RG_TARGET_OLIMEX_FABGL
+#include <src/gfx.h>
+#endif
 #include <math.h>
+#ifdef ESP_PLATFORM
+#include <esp_heap_caps.h>
+#endif
 
 typedef struct
 {
@@ -107,6 +113,9 @@ static rg_audio_sample_t *audioBuffer;
 static bool apu_enabled = true;
 static bool lowpass_filter = false;
 static bool transparency_enabled = false;
+#ifdef RG_TARGET_OLIMEX_FABGL
+static bool snes_rom_loaded = false;
+#endif
 
 static int keymap_id = 0;
 static keymap_t keymap;
@@ -122,8 +131,35 @@ static void update_keymap(int id)
     keymap = KEYMAPS[keymap_id];
 }
 
+#ifdef RG_TARGET_OLIMEX_FABGL
+static void snes_render_current_frame(bool to_vga)
+{
+    if (!snes_rom_loaded || !currentUpdate || !currentUpdate->data)
+        return;
+    if (PPU.ScreenHeight < 224 || PPU.ScreenHeight > SNES_HEIGHT_EXTENDED)
+        return;
+    bool prev_direct = snes_direct_vga;
+    bool prev_render = IPPU.RenderThisFrame;
+    snes_direct_vga_flushed = false;
+    snes_direct_vga = to_vga && rg_display_vga_prepare_direct(SNES_WIDTH, PPU.ScreenHeight);
+    IPPU.RenderThisFrame = true;
+    GFX.Screen = currentUpdate->data;
+    S9xStartScreenRefresh();
+    for (int y = 0; y < PPU.ScreenHeight; ++y)
+        RenderLine((uint8_t)y);
+    S9xEndScreenRefresh();
+    if (to_vga && !snes_direct_vga_flushed)
+        rg_display_submit(currentUpdate, 0);
+    IPPU.RenderThisFrame = prev_render;
+    snes_direct_vga = prev_direct;
+}
+#endif
+
 static bool screenshot_handler(const char *filename, int width, int height)
 {
+#ifdef RG_TARGET_OLIMEX_FABGL
+    snes_render_current_frame(false);
+#endif
     return rg_surface_save_image_file(currentUpdate, filename, width, height);
 }
 
@@ -145,9 +181,21 @@ static bool reset_handler(bool hard)
 
 static void event_handler(int event, void *arg)
 {
-    if (event == RG_EVENT_REDRAW)
+    if (event == RG_EVENT_SHUTDOWN)
     {
+    #ifdef RG_TARGET_OLIMEX_FABGL
+        snes_rom_loaded = false;
+    #endif
+        free(audioBuffer);
+        audioBuffer = NULL;
+    }
+    else if (event == RG_EVENT_REDRAW)
+    {
+    #ifdef RG_TARGET_OLIMEX_FABGL
+        snes_render_current_frame(true);
+    #else
         rg_display_submit(currentUpdate, 0);
+    #endif
     }
 }
 
@@ -361,17 +409,31 @@ void snes_main(void)
     transparency_enabled = rg_settings_get_number(NS_APP, SETTING_TRANSPARENCY, 1);
 #endif
 
+#ifdef RG_TARGET_OLIMEX_FABGL
+    updates[0] = rg_surface_create(SNES_WIDTH, SNES_HEIGHT_EXTENDED, RG_PIXEL_565_LE, MEM_SLOW);
+    updates[1] = updates[0];
+    updates[0]->height = SNES_HEIGHT;
+    currentUpdate = updates[0];
+#else
     updates[0] = rg_surface_create(SNES_WIDTH, SNES_HEIGHT_EXTENDED, RG_PIXEL_565_LE, MEM_SLOW);
     updates[1] = rg_surface_create(SNES_WIDTH, SNES_HEIGHT_EXTENDED, RG_PIXEL_565_LE, MEM_SLOW);
     updates[0]->height = updates[1]->height = SNES_HEIGHT;
     currentUpdate = updates[0];
+#endif
 
+#if defined(ESP_PLATFORM) && defined(RG_TARGET_OLIMEX_FABGL)
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= 48 * 1024)
+        audioBuffer = (rg_audio_sample_t *)heap_caps_malloc(SNES_AUDIO_BUF_MAX * sizeof(rg_audio_sample_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!audioBuffer)
+        audioBuffer = (rg_audio_sample_t *)malloc(SNES_AUDIO_BUF_MAX * sizeof(rg_audio_sample_t));
+#else
     audioBuffer = (rg_audio_sample_t *)malloc(SNES_AUDIO_BUF_MAX * sizeof(rg_audio_sample_t));
+#endif
 
     update_keymap(rg_settings_get_number(NS_APP, SETTING_KEYMAP, 0));
 
 #ifdef RG_TARGET_OLIMEX_FABGL
-    Settings.CyclesPercentage = 85;
+    Settings.CyclesPercentage = 75;
     Settings.H_Max = (SNES_CYCLES_PER_SCANLINE * Settings.CyclesPercentage) / 100;
 #else
     Settings.CyclesPercentage = 100;
@@ -434,6 +496,10 @@ void snes_main(void)
         rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, 0);
         return;
     }
+
+#ifdef RG_TARGET_OLIMEX_FABGL
+    snes_rom_loaded = true;
+#endif
 
 #ifdef USE_BLARGG_APU
     S9xSetSamplesAvailableCallback(S9xAudioCallback);
@@ -503,14 +569,30 @@ void snes_main(void)
 
         IPPU.RenderThisFrame = drawFrame;
         GFX.Screen = currentUpdate->data;
+#ifdef RG_TARGET_OLIMEX_FABGL
+        snes_direct_vga_flushed = false;
+        snes_direct_vga = drawFrame && rg_display_vga_prepare_direct(SNES_WIDTH, PPU.ScreenHeight);
+#endif
 
         S9xMainLoop();
 
         if (drawFrame)
         {
+        #ifdef RG_TARGET_OLIMEX_FABGL
+            if (snes_direct_vga_flushed)
+            {
+                rg_display_vga_finish_direct_frame();
+            }
+            else
+            {
+                slowFrame = !rg_display_sync(false);
+                rg_display_submit(currentUpdate, 0);
+            }
+        #else
             slowFrame = !rg_display_sync(false);
             rg_display_submit(currentUpdate, 0);
             currentUpdate = updates[currentUpdate == updates[0]];
+        #endif
         }
 
     #ifndef USE_BLARGG_APU

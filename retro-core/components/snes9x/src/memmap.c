@@ -359,6 +359,25 @@ static void *snes_alloc_fast_zero(size_t n)
    return calloc(1, n);
 }
 
+static void *snes_alloc_dram_safe(size_t n, size_t min_free_after)
+{
+#ifdef ESP_PLATFORM
+   size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+   size_t largest_int = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+   if (free_int >= n + min_free_after && largest_int >= n)
+   {
+      void *p = heap_caps_calloc(1, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      if (p)
+      {
+         printf("SNES_MEM: allocated %u B in INTERNAL DRAM (free after ~%u B)\n",
+                (unsigned)n, (unsigned)(free_int - n));
+         return p;
+      }
+   }
+#endif
+   return calloc(1, n);
+}
+
 static size_t snes_fread_retry(FILE *fp, void *dst, size_t total)
 {
    uint8_t *out = (uint8_t *)dst;
@@ -406,8 +425,14 @@ bool S9xInitMemory(void)
 
    IPPU.ScreenColors = (uint16_t *)snes_alloc_fast_zero(256 * 9 * sizeof(uint16_t));
    IPPU.DirectColors = IPPU.ScreenColors + 256;
-   IPPU.TileCache = (uint8_t*) calloc(MAX_2BIT_TILES, 128);
-   IPPU.TileCached = (uint8_t*) calloc(MAX_2BIT_TILES, 1);
+   uint8_t *tc_base = (uint8_t *)calloc(MAX_2BIT_TILES + MAX_4BIT_TILES + MAX_8BIT_TILES, 64);
+   IPPU.TileCache[TILE_2BIT] = tc_base;
+   IPPU.TileCache[TILE_4BIT] = tc_base ? (tc_base + MAX_2BIT_TILES * 64) : NULL;
+   IPPU.TileCache[TILE_8BIT] = tc_base ? (tc_base + (MAX_2BIT_TILES + MAX_4BIT_TILES) * 64) : NULL;
+   uint8_t *tcd_base = (uint8_t *)calloc(MAX_2BIT_TILES + MAX_4BIT_TILES + MAX_8BIT_TILES, 1);
+   IPPU.TileCached[TILE_2BIT] = tcd_base;
+   IPPU.TileCached[TILE_4BIT] = tcd_base ? (tcd_base + MAX_2BIT_TILES) : NULL;
+   IPPU.TileCached[TILE_8BIT] = tcd_base ? (tcd_base + MAX_2BIT_TILES + MAX_4BIT_TILES) : NULL;
 
    bytes0x2000 = (uint8_t *)malloc(0x2000);
    Memory.ROM_LowSize = 0;
@@ -422,7 +447,7 @@ bool S9xInitMemory(void)
 
    // Try to find the biggest (commercial) ROM size that can fit while keeping PSRAM headroom
    // for the in-game OSD (120 KB), save-state previews, screenshots, and FATFS/cJSON.
-   const size_t AllocSizes[] = {0x600000, 0x400000, 0x300000, 0x280000, 0x200000, 0x180000, 0x140000, 0x100000, 0x80000, 0};
+   const size_t AllocSizes[] = {0x200000, 0x180000, 0x140000, 0x100000, 0x80000, 0};
 #ifdef ESP_PLATFORM
    size_t psram_avail = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
    const size_t psram_reserve = 512 * 1024;
@@ -439,7 +464,7 @@ bool S9xInitMemory(void)
    }
 
    if (!Memory.RAM || !Memory.SRAM || !Memory.VRAM || !Memory.ROM || !Memory.Map || !Memory.MapInfo
-      || !IPPU.ScreenColors || !IPPU.TileCache || !IPPU.TileCached || !bytes0x2000)
+      || !IPPU.ScreenColors || !IPPU.TileCache[TILE_2BIT] || !IPPU.TileCached[TILE_2BIT] || !bytes0x2000)
    {
       S9xDeinitMemory();
       return false;
@@ -481,11 +506,11 @@ void S9xDeinitMemory(void)
    free(IPPU.ScreenColors);
    IPPU.ScreenColors = NULL;
 
-   free(IPPU.TileCached);
-   IPPU.TileCached = NULL;
+   free(IPPU.TileCached[TILE_2BIT]);
+   IPPU.TileCached[TILE_2BIT] = IPPU.TileCached[TILE_4BIT] = IPPU.TileCached[TILE_8BIT] = NULL;
 
-   free(IPPU.TileCache);
-   IPPU.TileCache = NULL;
+   free(IPPU.TileCache[TILE_2BIT]);
+   IPPU.TileCache[TILE_2BIT] = IPPU.TileCache[TILE_4BIT] = IPPU.TileCache[TILE_8BIT] = NULL;
 
    free(bytes0x2000);
    bytes0x2000 = NULL;

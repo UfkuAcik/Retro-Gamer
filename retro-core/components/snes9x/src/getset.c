@@ -1,5 +1,7 @@
 /* This file is part of Snes9x. See LICENSE file. */
 
+#pragma GCC optimize("O3")
+
 #include "ppu.h"
 #include "dsp.h"
 #include "cpuexec.h"

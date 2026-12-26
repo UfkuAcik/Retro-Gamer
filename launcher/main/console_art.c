@@ -340,7 +340,8 @@ static void art_sms(const ca_ctx_t *g, int cx, int cy)
     const int x0 = cx - 41, y0 = cy - 17;
     ca_shadow(g, cx, y0 + 35, 84);
 
-    // Angular black/dark-gray chassis with red pinstripe
+    // Subtle dark-gray outer rim + original angular black Master System chassis
+    ca_frame(g, x0 - 1, y0 + 1, 84, 33, C_DK1);
     ca_bevel(g, x0, y0 + 2, 82, 31, C_BLK, C_DK1, C_BLK);
     ca_hline(g, x0 + 1, y0 + 2, 80, C_GR2);
     ca_hline(g, x0 + 4, y0 + 18, 74, C_RED2);
@@ -374,7 +375,11 @@ static void art_gg(const ca_ctx_t *g, int cx, int cy)
     const int x0 = cx - 42, y0 = cy - 21;
     ca_shadow(g, cx, y0 + 42, 82);
 
-    // Wide ergonomic black Game Gear silhouette
+    // Wide ergonomic black Game Gear silhouette with subtle edge rim
+    ca_hline(g, x0 + 3, y0 - 1, 78, C_DK1);
+    ca_hline(g, x0 + 3, y0 + 40, 78, C_DK1);
+    ca_vline(g, x0 - 1, y0 + 4, 32, C_DK1);
+    ca_vline(g, x0 + 84, y0 + 4, 32, C_DK1);
     ca_bevel(g, x0 + 2, y0, 80, 40, C_BLK, C_DK1, C_BLK);
     ca_rect(g, x0, y0 + 4, 84, 32, C_BLK);
     ca_hline(g, x0 + 4, y0, 76, C_GR2);
@@ -407,7 +412,8 @@ static void art_md(const ca_ctx_t *g, int cx, int cy)
     const int x0 = cx - 41, y0 = cy - 19;
     ca_shadow(g, cx, y0 + 39, 84);
 
-    // Sleek black Model 1 deck + right cooling louvers
+    // Subtle dark-gray outer rim + sleek black Model 1 deck + right cooling louvers
+    ca_frame(g, x0 - 1, y0 + 2, 84, 36, C_DK1);
     ca_bevel(g, x0, y0 + 3, 82, 34, C_BLK, C_DK1, C_BLK);
     for (int i = 0; i < 6; ++i)
         ca_hline(g, x0 + 57, y0 + 5 + i * 2, 20, C_DK1);
@@ -636,7 +642,7 @@ static void art_default(const ca_ctx_t *g, int cx, int cy, const rg_ui_theme_t *
 
 void console_art_draw(rg_ui_canvas_t *c, int x, int y, int w, int h,
                       const char *sys_name, const rg_ui_theme_t *t,
-                      const char *sub_badge)
+                      const char *sub_badge, uint32_t anim_tick)
 {
     if (!c || !c->pixels || !t || w < 48 || h < 48)
         return;
@@ -644,14 +650,26 @@ void console_art_draw(rg_ui_canvas_t *c, int x, int y, int w, int h,
     const int foot_h = 20;
     const int stage_h = h - foot_h;
 
-    // Dark studio backdrop with faint pixel scan grid (theme-safe)
-    rg_ui_fill_rect(c, x, y, w, stage_h, t->bg_input);
-    for (int py = 4; py < stage_h - 3; py += 6)
+    // Pure black stage + dense 1x1 independently color-shifting RGB222 dot matrix
+    static const uint16_t k_dot_pal[] = {
+        C_NAVY,  C_BLUE,  C_BLU3, C_TEAL1, C_TEAL2, C_CYAN,
+        C_PURP0, C_PURP1, C_MAG,  C_RED1,  C_ORN,   C_GOLD,
+        C_GRN1,  C_SLATE,
+    };
+    const uint32_t pal_n = (uint32_t)(sizeof(k_dot_pal) / sizeof(k_dot_pal[0]));
+    rg_ui_fill_rect(c, x, y, w, stage_h, C_BLK);
+    for (int py = 2; py < stage_h - 2; py += 4)
     {
-        for (int px = 4; px < w - 3; px += 6)
+        for (int px = 2; px < w - 2; px += 4)
         {
-            if (x + px < c->width && y + py < c->height)
-                c->pixels[(y + py) * c->width + (x + px)] = t->bg_card;
+            uint32_t hash = ((uint32_t)px * 2654435761u) ^ ((uint32_t)py * 2246822519u);
+            uint32_t phase = (hash >> 24);
+            uint32_t speed = 1u + ((hash >> 20) & 3u);
+            uint16_t dcol = k_dot_pal[(phase + ((anim_tick * speed) >> 1)) % pal_n];
+            int dy = y + py;
+            int dx = x + px;
+            if (dx < c->width && dy < c->height)
+                c->pixels[dy * c->width + dx] = dcol;
         }
     }
 

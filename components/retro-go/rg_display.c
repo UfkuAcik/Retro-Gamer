@@ -382,10 +382,15 @@ static void display_task(void *arg)
 
 void rg_display_force_redraw(void)
 {
+    static bool in_redraw = false;
+    if (in_redraw)
+        return;
+    in_redraw = true;
     display.changed = true;
     // memset(screen_line_checksum, 0, sizeof(screen_line_checksum));
     rg_system_event(RG_EVENT_REDRAW, NULL);
     rg_display_sync(true);
+    in_redraw = false;
 }
 
 const rg_display_t *rg_display_get_info(void)
@@ -434,10 +439,9 @@ double rg_display_get_custom_zoom(void)
     return config.custom_zoom;
 }
 
-void rg_display_set_dithering(bool enable)
+void rg_display_set_dithering_session(bool enable)
 {
     config.dithering = enable;
-    rg_settings_set_boolean(NS_GLOBAL, SETTING_DITHER, config.dithering);
 #if RG_SCREEN_DRIVER == 2
     vga_dither = config.dithering;
 #endif
@@ -445,22 +449,35 @@ void rg_display_set_dithering(bool enable)
     rg_display_force_redraw();
 }
 
+void rg_display_set_dithering(bool enable)
+{
+    rg_settings_set_boolean(NS_GLOBAL, SETTING_DITHER, enable);
+    rg_display_set_dithering_session(enable);
+}
+
 bool rg_display_get_dithering(void)
 {
     return config.dithering;
+}
+
+void rg_display_set_crt_mode_session(rg_crt_mode_t mode)
+{
+    if ((int)mode < 0 || mode >= RG_CRT_COUNT)
+        mode = RG_CRT_OFF;
+    config.crt_mode = mode;
+#if RG_SCREEN_DRIVER == 2
+    rg_vga_set_crt_mode((int)config.crt_mode);
+#endif
+    memset(screen_line_checksum, 0, sizeof(screen_line_checksum));
+    rg_display_force_redraw();
 }
 
 void rg_display_set_crt_mode(rg_crt_mode_t mode)
 {
     if ((int)mode < 0 || mode >= RG_CRT_COUNT)
         mode = RG_CRT_OFF;
-    config.crt_mode = mode;
-    rg_settings_set_number(NS_GLOBAL, SETTING_CRT_MODE, (int)config.crt_mode);
-#if RG_SCREEN_DRIVER == 2
-    rg_vga_set_crt_mode((int)config.crt_mode);
-#endif
-    memset(screen_line_checksum, 0, sizeof(screen_line_checksum));
-    rg_display_force_redraw();
+    rg_settings_set_number(NS_GLOBAL, SETTING_CRT_MODE, (int)mode);
+    rg_display_set_crt_mode_session(mode);
 }
 
 rg_crt_mode_t rg_display_get_crt_mode(void)
@@ -705,3 +722,209 @@ void rg_display_init(void)
         load_border_file(config.border_file);
     RG_LOGI("Display ready.\n");
 }
+
+#if defined(RG_TARGET_OLIMEX_FABGL) && RG_SCREEN_DRIVER == 2
+static uint16_t direct_x_map[RG_SCREEN_WIDTH];
+static uint16_t direct_y_first[240];
+static uint8_t  direct_y_count[240];
+static int      direct_src_w = 0, direct_src_h = 0;
+static bool     direct_valid = false;
+
+bool rg_display_vga_prepare_direct(int src_width, int src_height)
+{
+    if (!vga_ready || src_width <= 0 || src_width > 256 || src_height <= 0 || src_height > 240)
+        return false;
+
+    if (!direct_valid || display.changed ||
+        display.source.width != src_width || display.source.height != src_height ||
+        direct_src_w != src_width || direct_src_h != src_height)
+    {
+        rg_display_sync(true);
+        display.source.width = src_width;
+        display.source.height = src_height;
+        update_viewport_scaling();
+        rg_display_clear_except(display.viewport.left, display.viewport.top,
+                                display.viewport.width, display.viewport.height, C_BLACK);
+
+        for (int i = 0; i < RG_SCREEN_WIDTH; ++i)
+        {
+            int sx = map_viewport_to_source_x[i];
+            if (sx < 0) sx = 0;
+            else if (sx >= src_width) sx = src_width - 1;
+            direct_x_map[i] = (uint16_t)sx;
+        }
+        memset(direct_y_count, 0, sizeof(direct_y_count));
+        for (int vy = 0; vy < display.viewport.height; ++vy)
+        {
+            int py = display.screen.margins.top + display.viewport.top + vy;
+            if ((unsigned)py >= RG_SCREEN_HEIGHT)
+                continue;
+            int sy = map_viewport_to_source_y[vy];
+            if ((unsigned)sy < 240)
+            {
+                if (direct_y_count[sy] == 0)
+                    direct_y_first[sy] = (uint16_t)py;
+                direct_y_count[sy]++;
+            }
+        }
+        direct_src_w = src_width;
+        direct_src_h = src_height;
+        direct_valid = true;
+        display.changed = false;
+    }
+
+    return (display.viewport.left >= 0 && display.viewport.top >= 0 &&
+            display.viewport.width > 0 && display.viewport.height > 0);
+}
+
+__attribute__((optimize("O3")))
+void rg_display_vga_blit_strip_565le(int sy, int h, const uint16_t *strip_rgb565_le, int src_stride_px)
+{
+    if (!vga_ready || !direct_valid || !strip_rgb565_le || h <= 0)
+        return;
+
+    int px0 = display.screen.margins.left + display.viewport.left;
+    int dw = display.viewport.width;
+    if (px0 < 0 || dw <= 0)
+        return;
+    if (px0 + dw > RG_SCREEN_WIDTH)
+        dw = RG_SCREEN_WIDTH - px0;
+
+    if (vga_fb_lock)
+        xSemaphoreTake(vga_fb_lock, portMAX_DELAY);
+
+    bool restore_cursor = cursor_drawn;
+    if (restore_cursor)
+        vga_cursor_hide_internal();
+
+    int crt = vga_crt_mode;
+    bool dither = vga_dither;
+    bool grille = (crt == RG_CRT_GRILLE);
+    const uint8_t (*lut_r)[32] = (crt == RG_CRT_OFF) ? vga_lut_r :
+                                 (crt == RG_CRT_SCANLINES) ? vga_lut_crt_bright_r : vga_lut_crt_r;
+    const uint8_t (*lut_g)[64] = (crt == RG_CRT_OFF) ? vga_lut_g :
+                                 (crt == RG_CRT_SCANLINES) ? vga_lut_crt_bright_g : vga_lut_crt_g;
+    const uint8_t (*lut_b)[32] = (crt == RG_CRT_OFF) ? vga_lut_b :
+                                 (crt == RG_CRT_SCANLINES) ? vga_lut_crt_bright_b : vga_lut_crt_b;
+
+    for (int r = 0; r < h; ++r)
+    {
+        int src_y = sy + r;
+        if ((unsigned)src_y >= 240)
+            continue;
+        int cnt = direct_y_count[src_y];
+        if (cnt == 0)
+            continue;
+        int py0 = direct_y_first[src_y];
+        const uint16_t *src_row = strip_rgb565_le + r * src_stride_px;
+
+        for (int k = 0; k < cnt; ++k)
+        {
+            int py = py0 + k;
+            if ((unsigned)py >= RG_SCREEN_HEIGHT)
+                break;
+            uint8_t *dst_row = vga_rows[py];
+
+            if (k > 0 && !dither)
+            {
+                memcpy(dst_row, vga_rows[py0], RG_SCREEN_WIDTH);
+                continue;
+            }
+
+            if (dither)
+            {
+                int row_phase = (py & 1) << 1;
+                const uint8_t *rl[2] = { lut_r[row_phase], lut_r[row_phase | 1] };
+                const uint8_t *gl[2] = { lut_g[row_phase], lut_g[row_phase | 1] };
+                const uint8_t *bl[2] = { lut_b[row_phase], lut_b[row_phase | 1] };
+
+                if (grille)
+                {
+                    int c3 = px0 % 3;
+                    for (int i = 0; i < dw; ++i)
+                    {
+                        int px = px0 + i;
+                        int p = px & 1;
+                        uint16_t c = src_row[direct_x_map[i]];
+                        uint8_t r5 = c >> 11;
+                        uint8_t g6 = (c >> 5) & 63;
+                        uint8_t b5 = c & 31;
+                        uint8_t out = rl[p][r5] | gl[p][g6] | bl[p][b5];
+                        uint8_t rgb = out & 0x3F;
+                        if (rgb)
+                        {
+                            if (c3 == 0 && (rgb & 0x03) < 3 && r5 > 3) rgb += 0x01;
+                            else if (c3 == 1 && (rgb & 0x0C) < 0x0C && g6 > 6) rgb += 0x04;
+                            else if (c3 == 2 && (rgb & 0x30) < 0x30 && b5 > 3) rgb += 0x10;
+                            out = (uint8_t)(VGA_SYNC_NONE | rgb);
+                        }
+                        dst_row[VGA_PIX_IDX(px)] = out;
+                        if (++c3 == 3) c3 = 0;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < dw; ++i)
+                    {
+                        int px = px0 + i;
+                        int p = px & 1;
+                        uint16_t c = src_row[direct_x_map[i]];
+                        dst_row[VGA_PIX_IDX(px)] = rl[p][c >> 11] | gl[p][(c >> 5) & 63] | bl[p][c & 31];
+                    }
+                }
+            }
+            else
+            {
+                const uint8_t *rl = lut_r[4];
+                const uint8_t *gl = lut_g[4];
+                const uint8_t *bl = lut_b[4];
+
+                if (grille)
+                {
+                    int c3 = px0 % 3;
+                    for (int i = 0; i < dw; ++i)
+                    {
+                        int px = px0 + i;
+                        uint16_t c = src_row[direct_x_map[i]];
+                        uint8_t r5 = c >> 11;
+                        uint8_t g6 = (c >> 5) & 63;
+                        uint8_t b5 = c & 31;
+                        uint8_t out = rl[r5] | gl[g6] | bl[b5];
+                        uint8_t rgb = out & 0x3F;
+                        if (rgb)
+                        {
+                            if (c3 == 0 && (rgb & 0x03) < 3 && r5 > 3) rgb += 0x01;
+                            else if (c3 == 1 && (rgb & 0x0C) < 0x0C && g6 > 6) rgb += 0x04;
+                            else if (c3 == 2 && (rgb & 0x30) < 0x30 && b5 > 3) rgb += 0x10;
+                            out = (uint8_t)(VGA_SYNC_NONE | rgb);
+                        }
+                        dst_row[VGA_PIX_IDX(px)] = out;
+                        if (++c3 == 3) c3 = 0;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < dw; ++i)
+                    {
+                        int px = px0 + i;
+                        uint16_t c = src_row[direct_x_map[i]];
+                        dst_row[VGA_PIX_IDX(px)] = rl[c >> 11] | gl[(c >> 5) & 63] | bl[c & 31];
+                    }
+                }
+            }
+        }
+    }
+
+    if (restore_cursor)
+        vga_cursor_show_internal();
+
+    if (vga_fb_lock)
+        xSemaphoreGive(vga_fb_lock);
+}
+
+void rg_display_vga_finish_direct_frame(void)
+{
+    counters.totalFrames++;
+    counters.fullFrames++;
+}
+#endif
